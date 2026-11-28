@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     error::{ApiError, ApiJson, ApiResult},
+    relation_response::RelationEntity,
     routes::{AppState, legacy_uri},
 };
 
@@ -260,8 +261,7 @@ async fn entities(
             EntityKind::Relation => match records.relations.get(&id) {
                 None => missing("relation", id),
                 Some(relation) => {
-                    let mut value = relation_record(json!(relation));
-                    value["type"] = json!("relation");
+                    let mut value = json!(RelationEntity::Relation(relation.clone().into()));
                     if matches!(form.content, ContentMode::None) {
                         omit_content(&mut value);
                     }
@@ -278,17 +278,6 @@ fn omit_content(value: &mut Value) {
     if let Some(record) = value.as_object_mut() {
         record.remove("content");
     }
-}
-
-pub(crate) fn relation_record(mut value: Value) -> Value {
-    if let Some(record) = value.as_object_mut() {
-        for (source, target) in [("from_", "from_block_id"), ("to_", "to_block_id")] {
-            if let Some(field) = record.remove(source) {
-                record.insert(target.into(), field);
-            }
-        }
-    }
-    value
 }
 
 fn missing(kind: &str, id: i32) -> Value {

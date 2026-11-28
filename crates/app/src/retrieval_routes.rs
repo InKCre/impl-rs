@@ -85,9 +85,9 @@ async fn retrieve_semantic(
         return Err(invalid_response());
     }
     for item in &mut result.matches {
+        let entity = item.entity.as_object_mut().ok_or_else(invalid_response)?;
         if !(-1.0..=1.0).contains(&item.score)
-            || item
-                .entity
+            || entity
                 .get("id")
                 .and_then(serde_json::Value::as_i64)
                 .is_none_or(|id| id <= 0)
@@ -97,8 +97,13 @@ async fn retrieve_semantic(
         match item.kind.as_str() {
             "block" => {}
             "relation" => {
-                item.entity =
-                    crate::entity_routes::relation_record(std::mem::take(&mut item.entity));
+                // A delegated entity may include peer-owned fields. Normalize only
+                // the two legacy endpoint names and forward the rest verbatim.
+                for (legacy, canonical) in [("from_", "from_block_id"), ("to_", "to_block_id")] {
+                    if let Some(endpoint) = entity.remove(legacy) {
+                        entity.insert(canonical.into(), endpoint);
+                    }
+                }
             }
             _ => return Err(invalid_response()),
         }

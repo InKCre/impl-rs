@@ -18,6 +18,7 @@ mod observation_routes;
 mod openapi;
 mod organization_routes;
 mod peer_routes;
+mod relation_response;
 mod retrieval_routes;
 mod routes;
 mod semantic_routes;

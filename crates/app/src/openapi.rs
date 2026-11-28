@@ -1,4 +1,4 @@
-//! Request discovery generated from the same input types consumed by handlers.
+//! OpenAPI discovery for HTTP request and response contracts.
 use axum::Json;
 use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Map, Value, json};
@@ -8,7 +8,6 @@ struct Document {
     paths: Map<String, Value>,
     generator: SchemaGenerator,
     responses: SchemaGenerator,
-    response_components: Map<String, Value>,
 }
 
 impl Document {
@@ -19,7 +18,6 @@ impl Document {
             paths: Map::new(),
             generator: settings.clone().into_generator(),
             responses: settings.for_serialize().into_generator(),
-            response_components: Map::new(),
         }
     }
 
@@ -104,37 +102,12 @@ impl Document {
         let row = self.output::<T>();
         self.response(path,"get",200,json!({"type":"object","required":[name,"next_cursor"],"properties":{name:{"type":"array","items":row},"next_cursor":nullable(cursor)}}));
     }
-    fn relation(&mut self) -> Value {
-        // entity_routes::relation_record is an explicit REST field projection of
-        // the actual serialized Relation, not a separately maintained DTO.
-        let mut schema: Value = inkcre_core::Relation::json_schema(&mut self.responses).into();
-        for (from, to) in [("from_", "from_block_id"), ("to_", "to_block_id")] {
-            if let Some(properties) = schema["properties"].as_object_mut()
-                && let Some(field) = properties.remove(from)
-            {
-                properties.insert(to.into(), field);
-            }
-            if let Some(required) = schema["required"].as_array_mut() {
-                for name in required {
-                    if name.as_str() == Some(from) {
-                        *name = json!(to);
-                    }
-                }
-            }
-        }
-        response_refs(&mut schema);
-        self.response_components
-            .insert("ResponseCanonicalRelation".into(), schema);
-        json!({"$ref":"#/components/schemas/ResponseCanonicalRelation"})
-    }
-
     fn finish(mut self) -> Value {
         let mut schemas = self.generator.take_definitions(true);
         for (name, mut schema) in self.responses.take_definitions(true) {
             response_refs(&mut schema);
             schemas.insert(format!("Response{name}"), schema);
         }
-        schemas.extend(self.response_components);
         json!({
             "openapi":"3.1.0",
             "info":{"title":"InKCre Rust API","version":env!("CARGO_PKG_VERSION")},
@@ -464,7 +437,7 @@ fn response_refs(value: &mut Value) {
     }
 }
 fn tagged_record(mut schema: Value, kind: &str) -> Value {
-    // Canonical PATCH handlers append the entity discriminator to their record.
+    // The canonical Block PATCH handler appends the entity discriminator.
     schema["properties"]["type"] = json!({"const":kind,"type":"string"});
     if let Some(required) = schema["required"].as_array_mut() {
         required.push(json!("type"));
@@ -472,6 +445,8 @@ fn tagged_record(mut schema: Value, kind: &str) -> Value {
     schema
 }
 fn responses(doc: &mut Document) {
+    use crate::relation_response::{CanonicalRelation, RelationEntity};
+    use crate::routes::{BlockNeighborhood, CanonicalGraphPath, RelationNeighborhood};
     use inkcre_core::{self as core, agent, cron, source};
     // Remaining controllers intentionally return serde_json::Value (discovery,
     // providers, graph projections). Describe their actual dynamic JSON contract,
@@ -497,23 +472,14 @@ fn responses(doc: &mut Document) {
     let mut block = tagged_record(block, "block");
     response_refs(&mut block);
     doc.response("/blocks/{block_id}", "patch", 200, block);
-    let relation = doc.relation();
     for (path, method) in [("/relations", "post"), ("/relations/{relation_id}", "get")] {
-        doc.response(path, method, 200, relation.clone());
+        doc.typed::<CanonicalRelation>(path, method, 200);
     }
-    let relation = doc.response_components["ResponseCanonicalRelation"].clone();
-    doc.response(
-        "/relations/{relation_id}",
-        "patch",
-        200,
-        tagged_record(relation, "relation"),
-    );
-    doc.response(
-        "/relations/by_block/{block_id}",
-        "get",
-        200,
-        json!({"type":"array","items":{"$ref":"#/components/schemas/ResponseCanonicalRelation"}}),
-    );
+    doc.typed::<RelationEntity>("/relations/{relation_id}", "patch", 200);
+    doc.typed::<Vec<CanonicalRelation>>("/relations/by_block/{block_id}", "get", 200);
+    doc.typed::<BlockNeighborhood>("/blocks/{block_id}/neighborhood", "get", 200);
+    doc.typed::<RelationNeighborhood>("/relations/{relation_id}/neighborhood", "get", 200);
+    doc.typed::<CanonicalGraphPath>("/graph/path", "post", 200);
     for (path, method, status) in [
         ("/sources", "post", 201),
         ("/sources/{source_id}", "get", 200),

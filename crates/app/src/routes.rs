@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::{
     auth,
     error::{ApiBytes, ApiError, ApiJson, ApiPath, ApiQuery, ApiResult},
+    relation_response::{CanonicalGraph, CanonicalRelation, RelationEntity},
 };
 
 #[derive(Clone)]
@@ -383,26 +384,11 @@ async fn block_relations(
 async fn relations_by_block(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<i32>,
-) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(canonical_relations(
-        state.core.incident_relations(id).await?,
-    )))
-}
-
-fn relation_response(uri: &axum::http::Uri, relation: Relation) -> Value {
-    let value = json!(relation);
-    if legacy_uri(uri) {
-        value
-    } else {
-        crate::entity_routes::relation_record(value)
-    }
-}
-
-pub(crate) fn canonical_relations(relations: Vec<Relation>) -> Vec<Value> {
-    relations
-        .into_iter()
-        .map(|relation| crate::entity_routes::relation_record(json!(relation)))
-        .collect()
+) -> ApiResult<Json<Vec<CanonicalRelation>>> {
+    let relations = state.core.incident_relations(id).await?;
+    Ok(Json(
+        relations.into_iter().map(CanonicalRelation::from).collect(),
+    ))
 }
 
 /// REST names are explicit endpoint IDs; legacy field names remain accepted aliases.
@@ -429,7 +415,7 @@ async fn relation_create(
     State(state): State<AppState>,
     OriginalUri(uri): OriginalUri,
     ApiJson(input): ApiJson<RelationRequest>,
-) -> ApiResult<(StatusCode, Json<Value>)> {
+) -> ApiResult<Response> {
     let legacy = legacy_uri(&uri);
     let relation = state
         .core
@@ -442,29 +428,28 @@ async fn relation_create(
                 crate::error::database_write(error)
             }
         })?;
-    Ok((
-        if legacy {
-            StatusCode::CREATED
-        } else {
-            StatusCode::OK
-        },
-        Json(relation_response(&uri, relation)),
-    ))
+    Ok(if legacy {
+        (StatusCode::CREATED, Json(relation)).into_response()
+    } else {
+        Json(CanonicalRelation::from(relation)).into_response()
+    })
 }
 
 async fn relation_get(
     State(state): State<AppState>,
     OriginalUri(uri): OriginalUri,
     ApiPath(id): ApiPath<i32>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(relation_response(
-        &uri,
-        state
-            .core
-            .relation_get(id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("relation not found"))?,
-    )))
+) -> ApiResult<Response> {
+    let relation = state
+        .core
+        .relation_get(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("relation not found"))?;
+    Ok(if legacy_uri(&uri) {
+        Json(relation).into_response()
+    } else {
+        Json(CanonicalRelation::from(relation)).into_response()
+    })
 }
 
 async fn relation_patch(
@@ -472,7 +457,7 @@ async fn relation_patch(
     OriginalUri(uri): OriginalUri,
     ApiPath(id): ApiPath<i32>,
     ApiJson(input): ApiJson<RelationPatch>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     let legacy = legacy_uri(&uri);
     let relation = state
         .core
@@ -485,11 +470,11 @@ async fn relation_patch(
                 crate::error::database_write(error)
             }
         })?;
-    let mut value = relation_response(&uri, relation);
-    if !legacy {
-        value["type"] = json!("relation");
-    }
-    Ok(Json(value))
+    Ok(if legacy {
+        Json(relation).into_response()
+    } else {
+        Json(RelationEntity::Relation(relation.into())).into_response()
+    })
 }
 
 async fn relation_delete(
@@ -734,11 +719,18 @@ fn default_direction() -> inkcre_core::Direction {
     inkcre_core::Direction::Both
 }
 
+#[derive(schemars::JsonSchema, Serialize)]
+pub(crate) struct BlockNeighborhood {
+    focal_block: i32,
+    next_cursor: Option<i32>,
+    graph: CanonicalGraph,
+}
+
 async fn block_neighborhood(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<i32>,
     ApiQuery(query): ApiQuery<Vec<(String, String)>>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<BlockNeighborhood>> {
     let mut direction = inkcre_core::Direction::Both;
     let mut limit = 20;
     let mut cursor = None;
@@ -763,11 +755,11 @@ async fn block_neighborhood(
         .block_neighborhood(id, direction, &contents, limit, cursor)
         .await?
         .ok_or_else(|| ApiError::not_found("block not found"))?;
-    Ok(Json(
-        json!({"focal_block":id,"next_cursor":page.next_cursor,"graph":{
-            "blocks":page.blocks,"relations":canonical_relations(page.relations)
-        }}),
-    ))
+    Ok(Json(BlockNeighborhood {
+        focal_block: id,
+        next_cursor: page.next_cursor,
+        graph: CanonicalGraph::new(page.blocks, page.relations),
+    }))
 }
 
 async fn graph_neighborhood(
@@ -789,21 +781,31 @@ async fn graph_neighborhood(
     ))
 }
 
+#[derive(schemars::JsonSchema, Serialize)]
+pub(crate) struct RelationNeighborhood {
+    focal_relation: i32,
+    graph: CanonicalGraph,
+}
+
 async fn relation_neighborhood(
     State(state): State<AppState>,
     OriginalUri(uri): OriginalUri,
     ApiPath(id): ApiPath<i32>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     let graph = state
         .core
         .relation_neighborhood(id)
         .await?
         .ok_or_else(|| ApiError::not_found("relation not found"))?;
-    Ok(Json(if legacy_uri(&uri) {
-        json!(graph)
+    Ok(if legacy_uri(&uri) {
+        Json(graph).into_response()
     } else {
-        json!({"focal_relation":id,"graph":{"blocks":graph.blocks,"relations":canonical_relations(graph.relations)}})
-    }))
+        Json(RelationNeighborhood {
+            focal_relation: id,
+            graph: graph.into(),
+        })
+        .into_response()
+    })
 }
 
 #[derive(Deserialize)]
@@ -871,41 +873,49 @@ async fn graph_path(
     .await
 }
 
+#[derive(schemars::JsonSchema, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum CanonicalGraphPath {
+    Found {
+        graph: CanonicalGraph,
+        block_path: Vec<i32>,
+        relation_path: Vec<i32>,
+    },
+    NotFound,
+    LimitReached,
+}
+
 async fn graph_path_post(
     State(state): State<AppState>,
     OriginalUri(uri): OriginalUri,
     ApiJson(input): ApiJson<PathInput>,
-) -> ApiResult<Json<Value>> {
-    let legacy = legacy_uri(&uri);
-    let Json(result) = if legacy {
-        graph_path_response(state, input).await?
-    } else {
-        Json(
-            state
-                .core
-                .find_path_canonical(
-                    input.source,
-                    input.target,
-                    inkcre_core::PathOptions {
-                        direction: input.direction,
-                        contents: input.contents,
-                        max_hops: input.max_hops,
-                        max_explored_blocks: input.max_explored_blocks,
-                    },
-                )
-                .await?,
-        )
-    };
-    if legacy {
-        return Ok(Json(json!(result)));
+) -> ApiResult<Response> {
+    if legacy_uri(&uri) {
+        return Ok(graph_path_response(state, input).await?.into_response());
     }
-    Ok(Json(match result.outcome {
-        inkcre_core::PathOutcome::Found => json!({"status":"found", "graph":{
-            "blocks":result.graph.blocks,"relations":canonical_relations(result.graph.relations)},
-            "block_path":result.block_ids,"relation_path":result.relation_ids}),
-        inkcre_core::PathOutcome::NotFound => json!({"status":"not_found"}),
-        inkcre_core::PathOutcome::LimitReached => json!({"status":"limit_reached"}),
-    }))
+    let result = state
+        .core
+        .find_path_canonical(
+            input.source,
+            input.target,
+            inkcre_core::PathOptions {
+                direction: input.direction,
+                contents: input.contents,
+                max_hops: input.max_hops,
+                max_explored_blocks: input.max_explored_blocks,
+            },
+        )
+        .await?;
+    let path = match result.outcome {
+        inkcre_core::PathOutcome::Found => CanonicalGraphPath::Found {
+            graph: result.graph.into(),
+            block_path: result.block_ids,
+            relation_path: result.relation_ids,
+        },
+        inkcre_core::PathOutcome::NotFound => CanonicalGraphPath::NotFound,
+        inkcre_core::PathOutcome::LimitReached => CanonicalGraphPath::LimitReached,
+    };
+    Ok(Json(path).into_response())
 }
 
 async fn graph_path_response(

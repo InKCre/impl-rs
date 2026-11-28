@@ -1,5 +1,6 @@
 use crate::{
     error::{ApiJson, ApiResult},
+    relation_response::CanonicalGraph,
     routes::AppState,
 };
 use axum::{Json, Router, extract::State, routing::post};
@@ -12,7 +13,10 @@ async fn components(
     ApiJson(request): ApiJson<ComponentsRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let result = state.core.connected_components(request).await?;
-    Ok(Json(
-        serde_json::json!({"components":result.components,"proof_graph":{"blocks":result.proof_graph.blocks,"relations":crate::routes::canonical_relations(result.proof_graph.relations)},"missing_seed_block_ids":result.missing_seed_block_ids,"truncated":result.truncated}),
-    ))
+    Ok(Json(serde_json::json!({
+        "components": result.components,
+        "proof_graph": CanonicalGraph::from(result.proof_graph),
+        "missing_seed_block_ids": result.missing_seed_block_ids,
+        "truncated": result.truncated
+    })))
 }

@@ -1,6 +1,6 @@
 ---
 name: verify-rust-http-contract
-description: 验证 InKCre Rust Peer 的实时 OpenAPI、inkcre-cli --schema 与真实 HTTP 持久化是否一致。修改公开请求类型、路由或 CLI Schema 投影时使用。
+description: 验证 InKCre Rust Peer 的实时 OpenAPI、inkcre-cli --schema、HTTP 响应与持久化是否符合契约。修改公开请求或响应类型、路由或 CLI Schema 投影时使用。
 ---
 
 # 验证 Rust HTTP 契约
@@ -45,5 +45,11 @@ jq -e '.[0] | .type == "block" and .resolver == "core.text.v1" and .content == "
 ```
 
 修改其他资源时，先保存实时 `GET /openapi.json` 的相关操作，再运行对应 CLI 的 `--schema` 和实际请求。选一个最能区分错误实现的输入，对照接受或拒绝的结果，再从独立读取确认持久化。PATCH 优先核对省略字段是否保留原值、显式 `null` 是否只在允许处生效，以及派生 Schema 是否带入创建默认值。Source 和 Cron 的动态参数另由对应的类型目录验证。影响兼容性时，由维护者决定是否保留旧写法。
+
+## 验证 Relation 响应
+
+用 `inkcre-cli graph submit` 建立两个 Block，再用真实 HTTP `POST /relations` 和 `from_`、`to_` 建边。保存实时 `GET /openapi.json` 和根路径 `GET /relations/{id}` 的响应。用 `inkcre-cli update relation:<id>` 改内容，再用 `inkcre-cli get relation:<id>` 检查标签、端点和更新后的内容。根路径的单条 GET 与图内 Relation 使用 `from_block_id` 和 `to_block_id`，PATCH 和 `/entities/get` 的 Relation 附加 `type: "relation"`。对同一条边读取 `GET /api/v1/relations/{id}`，核对短端点名和无标签；`/api/v1/relations/by_block/{id}` 则沿用长端点名。
+
+按 OpenAPI 3.1 的 JSON Schema 验证实际响应，解析 `#/components/schemas/` 下的引用。输出中的可空端点和更新时间必须保留键。修改图响应时，用同一条边验证邻域中的端点闭合，再用有向查询覆盖 `found`、`not_found`、`limit_reached`。涉及委派语义检索时，让隔离 Peer 返回带专属属性的 Relation，检查端点别名已转换且专属属性完整保留。
 
 退出当前 Bash 运行段会停止本次 Peer 并删掉含密钥的连接文件。按贡献指南销毁本次新建的专属数据库，保留筛选后的 Schema、CLI 输出和候选 SHA。分享前检查证据中没有连接文件、口令、JWT 或业务数据。
