@@ -372,7 +372,7 @@ with tempfile.TemporaryDirectory(dir=root / ".runtime") as tmp:
             ([post, author, media, missing],),
         )
         db.execute(
-            "DELETE FROM inkcre.extension_peer_participations WHERE peer_id=%s",
+            "SELECT inkcre.patch_extension_installation('inkcre/twitter', %s, NULL, '{}'::jsonb)",
             (j.peer,),
         )
         db.execute("DELETE FROM inkcre.peers WHERE id=%s", (j.peer,))
