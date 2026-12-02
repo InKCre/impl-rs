@@ -37,7 +37,7 @@ app 默认运行 Peer 续租、插件 reconcile、Job worker 与 Cron loop。wor
 
 Rust worker 取消执行并等待本机收尾后写终态，但进程崩溃或关闭写入失败会留下 running 行，需要确认实际执行器停止后显式维护。当前 Python scanner 仍可能自动关闭全局过期行，混合部署不具备跨执行器的统一收尾保证，具体限制见任务运行时。
 
-数据库准入使用 `extension-distribution-open-v1`。native runtime 使用具备 `authenticated` 能力的独立登录角色；HTTP JWT 则校验 HS256、role、issuer、audience、iat 和 exp，不设置 token lifetime 上限。
+数据库准入使用 `extension-installations-v1`。每个 Peer 的精确选择保存在共享 Extension 记录中，通过数据库函数原子更新。native runtime 使用具备 `authenticated` 能力的独立登录角色；HTTP JWT 则校验 HS256、role、issuer、audience、iat 和 exp，不设置 token lifetime 上限。
 
 ## 嵌入 Core
 

@@ -103,8 +103,10 @@ async fn run() -> Result<(), String> {
 
 async fn serve(args: ServeArgs) -> Result<(), String> {
     config::validate_secret(&args.jwt_secret)?;
-    if !(3..=3600).contains(&args.lease_seconds) {
-        return Err("Peer lease 必须为 3..=3600 秒".to_owned());
+    let lease_seconds = args.lease_seconds;
+    let automatic_lease = lease_seconds != 0;
+    if automatic_lease && !(3..=3600).contains(&lease_seconds) {
+        return Err("Peer 租约时长须为 0 或 3–3600 秒".to_owned());
     }
     if args.request_timeout_seconds == 0 {
         return Err("HTTP 超时必须为正整数秒".to_owned());
@@ -208,9 +210,11 @@ async fn serve(args: ServeArgs) -> Result<(), String> {
     core.peer_publish_http(peer_id, &inbounds)
         .await
         .map_err(|error| error.to_string())?;
-    core.peer_renew_lease(peer_id, args.lease_seconds as i32)
-        .await
-        .map_err(|error| error.to_string())?;
+    if automatic_lease {
+        core.peer_renew_lease(peer_id, lease_seconds as i32)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     let host = ExtensionHost::new(core.clone(), peer_id, args.state_dir.join("extensions"))
         .with_database_url(args.database.database_url.clone())
         .with_jobs(jobs)
@@ -222,6 +226,7 @@ async fn serve(args: ServeArgs) -> Result<(), String> {
             .map_err(|error| error.to_string())?,
         None => host,
     };
+    // A Peer that opts out of leasing remains ready to serve direct requests.
     let lease_valid = Arc::new(AtomicBool::new(true));
     let (stop_tx, mut stop_rx) = watch::channel(false);
     let mut reconcile_stop = stop_rx.clone();
@@ -246,28 +251,30 @@ async fn serve(args: ServeArgs) -> Result<(), String> {
     let lease_core = core.clone();
     let lease_host = host.clone();
     let lease_alive = lease_valid.clone();
-    let lease_seconds = args.lease_seconds;
-    let lease_task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(u64::from(lease_seconds / 3)));
-        interval.tick().await;
-        loop {
-            tokio::select! {
-                _=stop_rx.changed()=>break,
-                _=interval.tick()=> {
-                    let valid=tokio::select! {
-                        _=stop_rx.changed()=>break,
-                        result=async {
-                            let mut advertised = inbounds.clone();
-                            advertised.extend(lease_host.http_inbounds().await);
-                            lease_core.peer_publish_http(peer_id, &advertised).await?;
-                            lease_core.peer_renew_lease(peer_id,lease_seconds as i32).await
-                        }=>result.is_ok(),
-                    };
-                    lease_alive.store(valid,Ordering::Relaxed);
-                    if !valid {tracing::warn!("Peer lease renewal failed");}
+    let lease_task = automatic_lease.then(|| {
+        tokio::spawn(async move {
+            let mut interval =
+                tokio::time::interval(Duration::from_secs(u64::from(lease_seconds / 3)));
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    _=stop_rx.changed()=>break,
+                    _=interval.tick()=> {
+                        let valid=tokio::select! {
+                            _=stop_rx.changed()=>break,
+                            result=async {
+                                let mut advertised = inbounds.clone();
+                                advertised.extend(lease_host.http_inbounds().await);
+                                lease_core.peer_publish_http(peer_id, &advertised).await?;
+                                lease_core.peer_renew_lease(peer_id,lease_seconds as i32).await
+                            }=>result.is_ok(),
+                        };
+                        lease_alive.store(valid,Ordering::Relaxed);
+                        if !valid {tracing::warn!("Peer lease renewal failed");}
+                    }
                 }
             }
-        }
+        })
     });
     // 扩展的初始化可能等待外部 I/O；恢复期间也要续租并允许正常退出。
     let restored = tokio::select! {
@@ -280,10 +287,14 @@ async fn serve(args: ServeArgs) -> Result<(), String> {
         }
         stopped => {
             let _ = stop_tx.send(true);
-            let _ = lease_task.await;
+            if let Some(lease_task) = lease_task {
+                let _ = lease_task.await;
+            }
             let _ = reconcile_task.await;
             host.shutdown().await;
-            let _ = core.peer_clear_lease(peer_id).await;
+            if automatic_lease {
+                let _ = core.peer_clear_lease(peer_id).await;
+            }
             core.close().await;
             return if stopped.is_none() {
                 Ok(())
@@ -360,18 +371,19 @@ async fn serve(args: ServeArgs) -> Result<(), String> {
         .await;
     let _ = stop_tx.send(true);
     lease_valid.store(false, Ordering::Relaxed);
-    let _ = lease_task.await;
+    if let Some(lease_task) = lease_task {
+        let _ = lease_task.await;
+    }
     let _ = reconcile_task.await;
     let _ = runtime_task.await;
     host.shutdown().await;
     observations.shutdown_telemetry().await;
     telemetry.shutdown();
     observations.shutdown().await;
-    let cleared = core.peer_clear_lease(peer_id).await;
-    core.close().await;
-    if cleared.is_err() {
+    if automatic_lease && core.peer_clear_lease(peer_id).await.is_err() {
         tracing::warn!("Peer lease cleanup failed; lease will expire");
     }
+    core.close().await;
     result.map_err(|_| "HTTP server 已停止并返回错误".to_owned())
 }
 

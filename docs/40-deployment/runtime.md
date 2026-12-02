@@ -22,7 +22,7 @@ cp .env.example .env
 | `INKCRE_PEER_ID` | 可选；明确指定稳定 UUID |
 | `INKCRE_STATE_DIR` | `.runtime`；默认 Peer UUID 与本机插件产物、停用状态 |
 | `INKCRE_PEER_NAME` | `Rust Peer`；仅首次创建，不覆盖用户改名 |
-| `INKCRE_PEER_LEASE_SECONDS` | `60`；数据库租约 TTL，范围 3–3600 秒 |
+| `INKCRE_PEER_LEASE_SECONDS` | `60`；数据库租约时长为 3–3600 秒。设为 `0` 时应用仍可直接访问，Peer 不再续租，已有租约到期后退出在线发现 |
 | `INKCRE_DATABASE_MAX_CONNECTIONS` | `10`；连接池上限，范围 1–100 |
 | `INKCRE_REQUEST_TIMEOUT_SECONDS` | `30`；HTTP 请求超时，必须为正整数 |
 | `INKCRE_EXTENSION_MANIFESTS` | 可选；用逗号分隔的可信本地 manifest 路径 |
@@ -36,6 +36,8 @@ cp .env.example .env
 | `RUST_LOG` | 日志过滤；普通运行不应开启请求参数或 SQL 参数输出 |
 
 完整 CLI 参数见 `inkcre --help`、`inkcre serve --help`。`--env-file <路径>` 显式选择 dotenv 文件。运行目录中的状态文件需要随实例保留；丢失默认 UUID 会产生新的 Peer 身份。
+
+关闭自动续租时，`/readyz` 仍检查数据库准入，HTTP 就绪无需 Peer 租约。
 
 ## 共享库中的执行范围
 

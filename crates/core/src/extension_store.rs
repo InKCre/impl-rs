@@ -1,6 +1,7 @@
 use crate::{Core, Error, Extension, Participation, Result};
-use serde_json::Value;
-use sqlx::{Postgres, Transaction};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
 pub(crate) fn extension_name(name: &str) -> Result<()> {
@@ -35,6 +36,59 @@ async fn lock(tx: &mut Transaction<'_, Postgres>, name: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct Installation {
+    distribution: Option<String>,
+    version: String,
+    enabled: bool,
+    config_schema: Option<Value>,
+}
+
+impl Installation {
+    fn participation(self, name: String, peer_id: Uuid) -> Participation {
+        Participation {
+            name,
+            peer_id,
+            distribution: self.distribution,
+            version: self.version,
+            enabled: self.enabled,
+            config_schema: self.config_schema,
+        }
+    }
+}
+
+async fn locked_installation(
+    tx: &mut Transaction<'_, Postgres>,
+    name: &str,
+    peer_id: Uuid,
+) -> Result<Option<(Value, Option<Json<Installation>>)>> {
+    Ok(sqlx::query_as(
+        "SELECT config, installations -> $2::uuid::text FROM inkcre.extensions WHERE name=$1 FOR UPDATE",
+    )
+    .bind(name)
+    .bind(peer_id)
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
+async fn patch_installation<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    name: &str,
+    peer_id: Uuid,
+    patch: Option<Value>,
+    expected: Option<Value>,
+) -> Result<Option<Participation>> {
+    let updated: Option<Json<Installation>> =
+        sqlx::query_scalar("SELECT inkcre.patch_extension_installation($1,$2,$3,$4)")
+            .bind(name)
+            .bind(peer_id)
+            .bind(patch)
+            .bind(expected)
+            .fetch_one(executor)
+            .await?;
+    Ok(updated.map(|Json(entry)| entry.participation(name.to_owned(), peer_id)))
 }
 
 impl Core {
@@ -127,8 +181,15 @@ impl Core {
         }
         config.extend(patch.clone());
         if let Some(peer_id) = peer_id {
-            let selected:Participation=sqlx::query_as("SELECT name,peer_id,distribution,version,enabled,config_schema FROM inkcre.extension_peer_participations WHERE name=$1 AND peer_id=$2 FOR SHARE")
-                .bind(name).bind(peer_id).fetch_optional(&mut *tx).await?.ok_or(Error::NotFound("extension participation"))?;
+            // The extension row is already locked while its shared configuration is validated.
+            let selected: Option<Json<Installation>> = sqlx::query_scalar(
+                "SELECT installations -> $2::uuid::text FROM inkcre.extensions WHERE name=$1",
+            )
+            .bind(name)
+            .bind(peer_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            let Json(selected) = selected.ok_or(Error::NotFound("extension participation"))?;
             let schema = selected.config_schema.ok_or_else(|| {
                 Error::Conflict(
                     "the exact selected distribution has no resolved configuration schema".into(),
@@ -183,14 +244,32 @@ impl Core {
         Ok(())
     }
     pub async fn participations(&self, peer_id: Uuid) -> Result<Vec<Participation>> {
-        Ok(sqlx::query_as("SELECT name,peer_id,distribution,version,enabled,config_schema FROM inkcre.extension_peer_participations WHERE peer_id=$1 ORDER BY name").bind(peer_id).fetch_all(self.pool()).await?)
+        let rows: Vec<(String, Json<Installation>)> = sqlx::query_as(
+            "SELECT name, installations -> $1::uuid::text
+             FROM inkcre.extensions WHERE installations ? $1::uuid::text ORDER BY name",
+        )
+        .bind(peer_id)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, Json(entry))| entry.participation(name, peer_id))
+            .collect())
     }
     pub async fn participation_get(
         &self,
         name: &str,
         peer_id: Uuid,
     ) -> Result<Option<Participation>> {
-        Ok(sqlx::query_as("SELECT name,peer_id,distribution,version,enabled,config_schema FROM inkcre.extension_peer_participations WHERE name=$1 AND peer_id=$2").bind(name).bind(peer_id).fetch_optional(self.pool()).await?)
+        let selected: Option<Json<Installation>> = sqlx::query_scalar(
+            "SELECT installations -> $2::uuid::text
+             FROM inkcre.extensions WHERE name=$1 AND installations ? $2::uuid::text",
+        )
+        .bind(name)
+        .bind(peer_id)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(selected.map(|Json(entry)| entry.participation(name.to_owned(), peer_id)))
     }
     pub async fn participation_select(
         &self,
@@ -221,21 +300,47 @@ impl Core {
         }
         let mut tx = self.pool().begin().await?;
         lock(&mut tx, name).await?;
+        // Peer deletion locks the Peer before removing its entries from Extension rows.
+        sqlx::query("SELECT id FROM inkcre.peers WHERE id=$1 FOR KEY SHARE")
+            .bind(peer_id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("INSERT INTO inkcre.extensions(name) VALUES($1) ON CONFLICT(name) DO NOTHING")
             .bind(name)
             .execute(&mut *tx)
             .await?;
-        let existing:Option<Participation>=sqlx::query_as("SELECT name,peer_id,distribution,version,enabled,config_schema FROM inkcre.extension_peer_participations WHERE name=$1 AND peer_id=$2 FOR UPDATE")
-            .bind(name).bind(peer_id).fetch_optional(&mut *tx).await?;
-        if existing.as_ref().is_some_and(|p| {
-            p.enabled && (p.distribution.as_deref() != Some(distribution) || p.version != version)
-        }) {
-            return Err(Error::Conflict(
-                "disable the extension before changing its exact selection".into(),
-            ));
-        }
-        let participation=sqlx::query_as("INSERT INTO inkcre.extension_peer_participations(name,peer_id,distribution,version,config_schema) VALUES($1,$2,$3,$4,$5) ON CONFLICT(name,peer_id) DO UPDATE SET config_schema=CASE WHEN extension_peer_participations.distribution=EXCLUDED.distribution AND extension_peer_participations.version=EXCLUDED.version THEN COALESCE(EXCLUDED.config_schema,extension_peer_participations.config_schema) ELSE EXCLUDED.config_schema END,distribution=EXCLUDED.distribution,version=EXCLUDED.version RETURNING name,peer_id,distribution,version,enabled,config_schema")
-            .bind(name).bind(peer_id).bind(distribution).bind(version).bind(config_schema).fetch_one(&mut *tx).await?;
+        let (_, existing) = locked_installation(&mut tx, name, peer_id)
+            .await?
+            .ok_or(Error::NotFound("extension"))?;
+        let (enabled, schema, expected) = if let Some(Json(entry)) = existing.as_ref() {
+            let same =
+                entry.distribution.as_deref() == Some(distribution) && entry.version == version;
+            if entry.enabled && !same {
+                return Err(Error::Conflict(
+                    "disable the extension before changing its exact selection".into(),
+                ));
+            }
+            let schema = if same {
+                config_schema.or(entry.config_schema.as_ref())
+            } else {
+                config_schema
+            };
+            (entry.enabled, schema, Some(json!({})))
+        } else {
+            (false, config_schema, None)
+        };
+        let participation = patch_installation(
+            &mut *tx,
+            name,
+            peer_id,
+            Some(json!({
+                "distribution": distribution, "version": version, "enabled": enabled,
+                "config_schema": schema, "source_repository": null
+            })),
+            expected,
+        )
+        .await?
+        .ok_or_else(|| Error::Conflict("extension selection changed".into()))?;
         tx.commit().await?;
         Ok(participation)
     }
@@ -266,8 +371,15 @@ impl Core {
                 "config schema must be an object".into(),
             ));
         }
-        Ok(sqlx::query("UPDATE inkcre.extension_peer_participations SET config_schema=$5 WHERE name=$1 AND peer_id=$2 AND distribution=$3 AND version=$4 AND enabled=$6")
-            .bind(name).bind(peer_id).bind(distribution).bind(version).bind(schema).bind(enabled).execute(self.pool()).await?.rows_affected()>0)
+        Ok(patch_installation(
+            self.pool(),
+            name,
+            peer_id,
+            Some(json!({"config_schema": schema})),
+            Some(json!({"distribution": distribution, "version": version, "enabled": enabled})),
+        )
+        .await?
+        .is_some())
     }
     pub async fn participation_set_enabled(
         &self,
@@ -277,25 +389,29 @@ impl Core {
     ) -> Result<Participation> {
         let mut tx = self.pool().begin().await?;
         lock(&mut tx, name).await?;
-        let existing:Participation=sqlx::query_as("SELECT name,peer_id,distribution,version,enabled,config_schema FROM inkcre.extension_peer_participations WHERE name=$1 AND peer_id=$2 FOR UPDATE")
-            .bind(name).bind(peer_id).fetch_optional(&mut *tx).await?.ok_or(Error::NotFound("extension participation"))?;
+        let (config, existing) = locked_installation(&mut tx, name, peer_id)
+            .await?
+            .ok_or(Error::NotFound("extension participation"))?;
+        let Json(existing) = existing.ok_or(Error::NotFound("extension participation"))?;
         if enabled {
             if existing.distribution.is_none() {
                 return Err(Error::Conflict(
                     "resolve an exact distribution before enabling".into(),
                 ));
             }
-            let config: Value =
-                sqlx::query_scalar("SELECT config FROM inkcre.extensions WHERE name=$1 FOR UPDATE")
-                    .bind(name)
-                    .fetch_one(&mut *tx)
-                    .await?;
             if let Some(schema) = existing.config_schema.as_ref() {
                 crate::models::validate_json(schema, &config)?;
             }
         }
-        let row=sqlx::query_as("UPDATE inkcre.extension_peer_participations SET enabled=$3 WHERE name=$1 AND peer_id=$2 RETURNING name,peer_id,distribution,version,enabled,config_schema")
-            .bind(name).bind(peer_id).bind(enabled).fetch_one(&mut *tx).await?;
+        let row = patch_installation(
+            &mut *tx,
+            name,
+            peer_id,
+            Some(json!({"enabled": enabled})),
+            Some(json!({})),
+        )
+        .await?
+        .ok_or_else(|| Error::Conflict("extension selection changed".into()))?;
         tx.commit().await?;
         Ok(row)
     }
@@ -303,21 +419,26 @@ impl Core {
     pub async fn participation_delete(&self, name: &str, peer_id: Uuid) -> Result<bool> {
         let mut tx = self.pool().begin().await?;
         lock(&mut tx, name).await?;
-        let row:Option<bool>=sqlx::query_scalar("SELECT enabled FROM inkcre.extension_peer_participations WHERE name=$1 AND peer_id=$2 FOR UPDATE").bind(name).bind(peer_id).fetch_optional(&mut *tx).await?;
-        if row == Some(true) {
-            return Err(Error::Conflict(
-                "disable the extension before unselecting".into(),
-            ));
-        }
-        let deleted = sqlx::query(
-            "DELETE FROM inkcre.extension_peer_participations WHERE name=$1 AND peer_id=$2",
-        )
-        .bind(name)
-        .bind(peer_id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            > 0;
+        let deleted = if let Some((_, Some(Json(entry)))) =
+            locked_installation(&mut tx, name, peer_id).await?
+        {
+            if entry.enabled {
+                return Err(Error::Conflict(
+                    "disable the extension before unselecting".into(),
+                ));
+            }
+            patch_installation(
+                &mut *tx,
+                name,
+                peer_id,
+                None,
+                Some(json!({"enabled": false})),
+            )
+            .await?
+            .is_some()
+        } else {
+            false
+        };
         tx.commit().await?;
         Ok(deleted)
     }

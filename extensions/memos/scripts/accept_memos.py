@@ -395,7 +395,7 @@ def main():
                             )
                         else:
                             database.execute(
-                                "DELETE FROM inkcre.extensions e WHERE name='inkcre/memos' AND NOT EXISTS(SELECT 1 FROM inkcre.extension_peer_participations p WHERE p.name=e.name)"
+                                "DELETE FROM inkcre.extensions WHERE name='inkcre/memos' AND installations='{}'::jsonb"
                             )
 
 

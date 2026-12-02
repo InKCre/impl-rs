@@ -1,6 +1,6 @@
 use crate::{Admission, Core, Error, Result};
 
-pub const CONTRACT_REVISION: &str = "extension-distribution-open-v1";
+pub const CONTRACT_REVISION: &str = "extension-installations-v1";
 
 impl Core {
     /// Read-only admission checks use runtime authority, never migration credentials.
@@ -85,12 +85,7 @@ impl Core {
             ("extensions", "nickname"),
             ("extensions", "config"),
             ("extensions", "state"),
-            ("extension_peer_participations", "name"),
-            ("extension_peer_participations", "peer_id"),
-            ("extension_peer_participations", "distribution"),
-            ("extension_peer_participations", "version"),
-            ("extension_peer_participations", "enabled"),
-            ("extension_peer_participations", "config_schema"),
+            ("extensions", "installations"),
         ];
         let columns: Vec<(String, String)> = sqlx::query_as(
             "SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='inkcre'",
@@ -113,7 +108,6 @@ impl Core {
             "jobs",
             "job_types",
             "extensions",
-            "extension_peer_participations",
         ];
         let names: Vec<_> = tables.iter().map(|name| format!("inkcre.{name}")).collect();
         let allowed:bool=sqlx::query_scalar("SELECT has_schema_privilege(current_user,'inkcre','USAGE') AND bool_and(has_table_privilege(current_user,name,'SELECT') AND has_table_privilege(current_user,name,'INSERT') AND has_table_privilege(current_user,name,'DELETE') AND (name='inkcre.extensions' OR has_table_privilege(current_user,name,'UPDATE'))) FROM unnest($1::text[]) AS relation(name)")
@@ -129,6 +123,7 @@ impl Core {
             "inkcre.renew_peer_lease(uuid,integer)",
             "inkcre.create_storage_blob(bytea)",
             "inkcre.read_storage_blob(uuid)",
+            "inkcre.patch_extension_installation(text,uuid,jsonb,jsonb)",
         ] {
             let allowed: bool = sqlx::query_scalar("SELECT COALESCE(has_function_privilege(current_user,to_regprocedure($1),'EXECUTE'),false)")
                 .bind(signature).fetch_one(&mut *transaction).await?;

@@ -71,6 +71,7 @@ pub struct ServeArgs {
     /// 包含受信任 ffprobe 和 ffmpeg 的目录，用于启用音视频 Resolver
     #[arg(long, env = "INKCRE_MEDIA_TOOLS_DIR")]
     pub media_tools_dir: Option<PathBuf>,
+    /// Peer 租约时长，设为 0 时关闭自动续租并保留直接访问
     #[arg(long, env = "INKCRE_PEER_LEASE_SECONDS", default_value_t = 60)]
     pub lease_seconds: u32,
     #[arg(long, env = "INKCRE_REQUEST_TIMEOUT_SECONDS", default_value_t = 30)]
