@@ -125,7 +125,17 @@ class Journey:
                 self.process.wait(timeout=5)
                 raise RuntimeError("app 未优雅退出")
 
-    def prepare_plugin(self):
+    def write_plugin_manifest(self, manifest, executable, name, version):
+        with manifest.open("wb") as output:
+            subprocess.run(
+                [str(self.args.binary), "extension-manifest", "--name", name,
+                 "--version", version, str(executable)],
+                cwd=ROOT, stdout=output, check=True,
+            )
+        self.manifest_path = manifest
+        self.env["INKCRE_EXTENSION_MANIFESTS"] = str(manifest)
+
+    def prepare_plugin(self, name):
         if not self.args.extension_binary:
             self.env.pop("INKCRE_EXTENSION_MANIFESTS", None)
             return
@@ -133,18 +143,10 @@ class Journey:
         plugin_dir.mkdir()
         executable = plugin_dir / self.args.extension_binary.name
         shutil.copy2(self.args.extension_binary, executable)
-        manifest = plugin_dir / "extension.json"
-        self.manifest_path = manifest
-        manifest.write_text(json.dumps({
-            "schema_version": 1, "name": "example/notes", "version": "0.1.0",
-            "distribution": "rust_stdio", "host_sdk": "core-rs", "host_sdk_version": "^0.1",
-            "protocol_version": 1, "executable": executable.name,
-            "sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
-        }))
-        self.env["INKCRE_EXTENSION_MANIFESTS"] = str(manifest)
+        self.write_plugin_manifest(plugin_dir / "extension.json", executable, name, "0.1.0")
 
     def run(self):
-        self.prepare_plugin()
+        self.prepare_plugin("example/notes")
         self.start()
         self.request("GET", "/api/v1/blocks", token=False, expected=401)
         self.observations.append("native 数据库准入与 HTTP 匿名拒绝")

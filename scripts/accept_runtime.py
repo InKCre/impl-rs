@@ -2,7 +2,6 @@
 """显式运行知识能力、真实 RSS/Atom worker 与插件取消的端到端旅程。"""
 
 import argparse
-import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -112,21 +111,6 @@ class RuntimeJourney(Journey):
         self.env["INKCRE_NO_CRON"] = "true"
         self.env["INKCRE_NO_WORKER"] = "true"
 
-    def prepare_plugin(self):
-        directory = self.directory / "plugin"
-        directory.mkdir()
-        executable = directory / self.args.extension_binary.name
-        shutil.copy2(self.args.extension_binary, executable)
-        manifest = directory / "extension.json"
-        manifest.write_text(json.dumps({
-            "schema_version": 1, "name": "inkcre/rss", "version": "0.1.0",
-            "distribution": "rust_stdio", "host_sdk": "core-rs", "host_sdk_version": "^0.1",
-            "protocol_version": 1, "executable": executable.name,
-            "sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
-        }))
-        self.env["INKCRE_EXTENSION_MANIFESTS"] = str(manifest)
-        self.plugin = quote("inkcre/rss", safe="")
-
     def items(self, path):
         return self.request("GET", path + "?limit=1000")["items"]
 
@@ -192,7 +176,8 @@ class RuntimeJourney(Journey):
                                capture_output=True, text=True, timeout=60)
         if check.returncode or json.loads(check.stdout).get("environment") != "development":
             raise RuntimeError("runtime journey requires a disposable development database")
-        self.prepare_plugin()
+        self.prepare_plugin("inkcre/rss")
+        self.plugin = quote("inkcre/rss", safe="")
         self.start()
         if any(self.items(path) for path in ("/api/v1/blocks", "/api/v1/sources", "/api/v1/jobs", "/api/v1/crons")):
             raise RuntimeError("runtime journey requires an empty dedicated development info-base")
