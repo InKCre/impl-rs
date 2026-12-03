@@ -1,5 +1,5 @@
 use super::{Error, Result, StorageDescriptor, StorageHandler, WritableStorageHandler};
-use crate::{Core, Storage};
+use crate::{Core, Storage, storage};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -46,9 +46,7 @@ impl StorageHandler for PostgreSqlStorage {
         _storage: &Storage,
         pointer: &str,
     ) -> Result<Vec<u8>> {
-        sqlx::query_scalar("SELECT data FROM inkcre.storage_blobs WHERE id=$1")
-            .bind(blob_id(pointer)?)
-            .fetch_optional(connection)
+        storage::blob_read(connection, blob_id(pointer)?)
             .await?
             .ok_or_else(|| crate::Error::NotFound("storage blob").into())
     }
@@ -66,12 +64,8 @@ impl WritableStorageHandler for PostgreSqlStorage {
         _storage: &Storage,
         data: &[u8],
     ) -> Result<String> {
-        let id: Uuid =
-            sqlx::query_scalar("INSERT INTO inkcre.storage_blobs(data) VALUES($1) RETURNING id")
-                .bind(data)
-                .fetch_one(connection)
-                .await?;
-        Ok(json!({"blob_id":id}).to_string())
+        let id = storage::blob_create(connection, data).await?;
+        Ok(Core::postgresql_blob_pointer(id))
     }
     async fn update(
         &self,
@@ -81,15 +75,7 @@ impl WritableStorageHandler for PostgreSqlStorage {
         pointer: &str,
         data: &[u8],
     ) -> Result<bool> {
-        Ok(
-            sqlx::query("UPDATE inkcre.storage_blobs SET data=$2 WHERE id=$1")
-                .bind(blob_id(pointer)?)
-                .bind(data)
-                .execute(connection)
-                .await?
-                .rows_affected()
-                > 0,
-        )
+        Ok(storage::blob_update(connection, blob_id(pointer)?, data).await?)
     }
     async fn delete(
         &self,
@@ -98,12 +84,7 @@ impl WritableStorageHandler for PostgreSqlStorage {
         _storage: &Storage,
         pointer: &str,
     ) -> Result<bool> {
-        Ok(sqlx::query("DELETE FROM inkcre.storage_blobs WHERE id=$1")
-            .bind(blob_id(pointer)?)
-            .execute(connection)
-            .await?
-            .rows_affected()
-            > 0)
+        Ok(storage::blob_delete(connection, blob_id(pointer)?).await?)
     }
 }
 
