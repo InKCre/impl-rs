@@ -1,4 +1,3 @@
-//! DAV method dispatch owns protocol authentication, conditions and publication semantics.
 use crate::{
     Error, Result, codec,
     graph::{self, Collection, Graph, Resource},
@@ -140,7 +139,6 @@ pub async fn handle(core: &Core, request: HttpRequest) -> Result<HttpResponse> {
         extra(&mut r, "allow", METHODS.join(", "));
         return Ok(r);
     }
-    // Predefined personal collections are created lazily, just as the canonical DAV storage.
     ensure_defaults(core).await?;
     let write = matches!(
         request.method.as_str(),
@@ -178,7 +176,6 @@ async fn ensure_defaults(core: &Core) -> Result<()> {
         if graph.collections.contains_key(path) {
             continue;
         }
-        // A published collection deleted by a client stays withdrawn instead of reappearing.
         let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inkcre.blocks WHERE resolver=ANY($1) AND content::jsonb->>'path'=$2)").bind([COLLECTION,LEGACY_COLLECTION]).bind(path).fetch_one(tx.connection()).await?;
         if exists {
             continue;

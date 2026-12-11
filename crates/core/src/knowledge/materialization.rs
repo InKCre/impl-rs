@@ -1,4 +1,3 @@
-//! Faithful media text sidecars. Network execution happens outside graph transactions.
 use crate::{
     Core, Error, Result,
     ai::{Ai, ContentPart, Message},

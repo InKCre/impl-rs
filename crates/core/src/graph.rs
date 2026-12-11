@@ -20,7 +20,6 @@ impl<'de> Deserialize<'de> for DraftBlock {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        // Serde does not support deny_unknown_fields together with flatten.
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Input {
@@ -113,7 +112,6 @@ async fn create_relation(connection: &mut PgConnection, input: RelationInput) ->
         .bind(input.from_).bind(input.to_).bind(input.content).fetch_one(connection).await?)
 }
 
-/// Explicit graph transaction for compound operations. Drop rolls back.
 pub struct GraphTransaction<'a> {
     transaction: Transaction<'a, Postgres>,
 }
@@ -131,15 +129,12 @@ impl GraphTransaction<'_> {
     pub async fn rollback(self) -> Result<()> {
         Ok(self.transaction.rollback().await?)
     }
-    /// Compose another protocol operation without opening a second transaction.
     pub fn connection(&mut self) -> &mut PgConnection {
         &mut self.transaction
     }
 }
 
 impl Core {
-    /// Submit the flat producer protocol, including existing positive endpoints.
-    /// A Peer may persist another Peer’s exact resolver without loading it locally.
     pub async fn submit_graph(&self, graph: GraphInput) -> Result<GraphSubmission> {
         let mut ids = HashMap::with_capacity(graph.blocks.len());
         for input in &graph.blocks {
@@ -184,8 +179,6 @@ impl Core {
         Ok(GraphSubmission { blocks })
     }
 
-    /// Read raw records in one consistent snapshot. Hydration can happen after
-    /// returning the connection, including through an external Storage handler.
     pub async fn entity_records(&self, blocks: &[i32], relations: &[i32]) -> Result<EntityRecords> {
         let mut tx = self.pool().begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -242,7 +235,6 @@ impl Core {
         Ok(Page { items, next_cursor })
     }
 
-    /// Recent Block records by creation time with an optional exact Resolver filter.
     pub async fn recently_created_blocks(
         &self,
         count: i64,
@@ -322,7 +314,6 @@ impl Core {
         Ok(Page { items, next_cursor })
     }
 
-    /// Read all incident Relation records for the ordinary by-block endpoint.
     pub async fn incident_relations(&self, id: i32) -> Result<Vec<Relation>> {
         Ok(sqlx::query_as(&format!(
             "SELECT {RELATION_COLUMNS} FROM inkcre.relations WHERE from_=$1 OR to_=$1 ORDER BY id"
@@ -331,7 +322,6 @@ impl Core {
         .fetch_all(self.pool())
         .await?)
     }
-    /// A single incident page preserves persisted direction and exact content.
     pub async fn block_neighborhood(
         &self,
         id: i32,
@@ -409,7 +399,6 @@ impl Core {
         Ok(GraphModel { blocks, relations })
     }
 
-    /// Canonical bounded bidirectional graph navigation over the existing endpoint set.
     pub async fn find_path_canonical(
         &self,
         source: i32,
@@ -430,7 +419,6 @@ impl Core {
         Ok(result)
     }
 
-    /// Published SDK/versioned entry retains its original single-frontier search contract.
     pub async fn find_path(
         &self,
         source: i32,
@@ -459,7 +447,6 @@ impl Core {
         while let Some((current, depth)) = queue.pop_front() {
             let remaining = options.max_explored_blocks as usize - visited.len();
             let visited_ids: Vec<_> = visited.iter().copied().collect();
-            // DISTINCT ON prevents parallel edges consuming the explored-Block budget.
             let edges:Vec<Relation>=sqlx::query_as("SELECT DISTINCT ON (other.id) r.id,r.from_,r.to_,r.content,r.updated_at FROM inkcre.relations r JOIN inkcre.blocks f ON f.id=r.from_ JOIN inkcre.blocks t ON t.id=r.to_ JOIN inkcre.blocks other ON other.id=CASE WHEN r.from_=$1 THEN r.to_ ELSE r.from_ END WHERE (($2='out' AND r.from_=$1) OR ($2='in' AND r.to_=$1) OR ($2='both' AND (r.from_=$1 OR r.to_=$1))) AND (cardinality($3::text[])=0 OR r.content=ANY($3)) AND NOT(other.id=ANY($4::integer[])) ORDER BY other.id,r.id LIMIT $5")
                 .bind(current).bind(options.direction.as_str()).bind(&options.contents).bind(visited_ids).bind((remaining+1) as i64).fetch_all(self.pool()).await?;
             if depth >= options.max_hops {
@@ -523,7 +510,6 @@ impl Core {
         .bind(&relation_ids)
         .fetch_all(self.pool())
         .await?;
-        // Re-read authority: concurrent edits fail visibly instead of fabricating a path.
         for old in &expected {
             if !relations.iter().any(|r| {
                 r.id == old.id
@@ -634,7 +620,6 @@ async fn canonical_path_in(
             )
             .await?
         };
-        // A whole-level budget overflow cannot be rescued by a later meeting.
         if matches!(expansion, PathExpansion::BudgetExceeded)
             || explored.len() > options.max_explored_blocks as usize
         {
@@ -730,7 +715,6 @@ async fn path_frontier_relations(
     let needs_to = if reverse { outward } else { inward };
     let mut result = Vec::new();
     let mut seen = BTreeSet::new();
-    // Python preserves first insertion across the from-then-to branches, each ordered by ID DESC.
     for (enabled, endpoint) in [(needs_from, "from_"), (needs_to, "to_")] {
         if !enabled {
             continue;

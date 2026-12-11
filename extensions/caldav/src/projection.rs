@@ -1,4 +1,3 @@
-//! Requested DAV data projections transform only the wire view, never persisted graph values.
 use crate::{
     Error, Result,
     codec::{self, Component},
@@ -81,6 +80,5 @@ pub fn data(text: &str, request: Node<'_, '_>) -> Result<Option<String>> {
         });
         return Ok(Some(document.wire()));
     }
-    // Canonical Radicale ignores unimplemented data selectors and returns the full value.
     Ok(None)
 }

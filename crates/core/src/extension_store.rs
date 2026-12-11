@@ -111,7 +111,6 @@ impl Core {
             .await?,
         )
     }
-    /// Ensure the deployment-wide identity without replacing config or producer state.
     pub async fn extension_ensure(&self, name: &str) -> Result<Extension> {
         extension_name(name)?;
         let mut tx = self.pool().begin().await?;
@@ -129,11 +128,9 @@ impl Core {
         tx.commit().await?;
         Ok(extension)
     }
-    /// Structural patch only. Use `extension_patch_config_for_peer` for exact-schema admission.
     pub async fn extension_patch_config(&self, name: &str, patch: &Value) -> Result<Extension> {
         self.write_extension_config(name, None, patch, false).await
     }
-    /// Validate against this Peer's exact selected Distribution; never merge schemas.
     pub async fn extension_patch_config_for_peer(
         &self,
         name: &str,
@@ -181,7 +178,6 @@ impl Core {
         }
         config.extend(patch.clone());
         if let Some(peer_id) = peer_id {
-            // The extension row is already locked while its shared configuration is validated.
             let selected: Option<Json<Installation>> = sqlx::query_scalar(
                 "SELECT installations -> $2::uuid::text FROM inkcre.extensions WHERE name=$1",
             )
@@ -205,8 +201,6 @@ impl Core {
         tx.commit().await?;
         Ok(extension)
     }
-    /// Replace the complete producer object only when the caller owns it exclusively.
-    /// Concurrent producers should use `extension_patch_state` to preserve other keys.
     pub async fn extension_set_state(&self, name: &str, state: &Value) -> Result<()> {
         if !state.is_object() {
             return Err(Error::InvalidInput(
@@ -224,7 +218,6 @@ impl Core {
         }
         Ok(())
     }
-    /// Atomically merge top-level producer keys without copying an old state snapshot.
     pub async fn extension_patch_state(&self, name: &str, patch: &Value) -> Result<()> {
         if !patch.is_object() {
             return Err(Error::InvalidInput(
@@ -300,7 +293,6 @@ impl Core {
         }
         let mut tx = self.pool().begin().await?;
         lock(&mut tx, name).await?;
-        // Peer deletion locks the Peer before removing its entries from Extension rows.
         sqlx::query("SELECT id FROM inkcre.peers WHERE id=$1 FOR KEY SHARE")
             .bind(peer_id)
             .execute(&mut *tx)
@@ -344,7 +336,6 @@ impl Core {
         tx.commit().await?;
         Ok(participation)
     }
-    /// The host may publish a schema only for the exact selection it resolved.
     pub async fn participation_update_schema(
         &self,
         name: &str,
@@ -415,7 +406,6 @@ impl Core {
         tx.commit().await?;
         Ok(row)
     }
-    /// Unselect is Peer-local and preserves shared identity, config, and producer state.
     pub async fn participation_delete(&self, name: &str, peer_id: Uuid) -> Result<bool> {
         let mut tx = self.pool().begin().await?;
         lock(&mut tx, name).await?;

@@ -1,5 +1,3 @@
-//! Lifecycle-bound dispatch for HTTP routes declared by a loaded Extension.
-
 use super::{CALL_TIMEOUT, Error, ExtensionHost, HostState, Process, Result, same_selection};
 use crate::peer::HttpCapability;
 use inkcre_extension_sdk::Descriptor;
@@ -9,7 +7,6 @@ pub use inkcre_extension_sdk::{
     HttpAuth, HttpBody, HttpHeader, HttpRequest, HttpResponse, MAX_HTTP_BODY_BYTES,
 };
 
-/// A request admitted by the descriptor of an active process generation.
 pub struct HttpDispatch {
     pub auth: HttpAuth,
     name: String,
@@ -25,7 +22,6 @@ impl HttpDispatch {
 }
 
 impl ExtensionHost {
-    /// Locate a route without reading its body or releasing credentials to the plugin.
     pub async fn admit_http(&self, method: &str, path: &str) -> Option<HttpDispatch> {
         let state = self.inner.lock().await;
         state.running.iter().find_map(|(name, running)| {
@@ -44,7 +40,6 @@ impl ExtensionHost {
         })
     }
 
-    /// Forward after the embedding transport has applied the admitted authentication policy.
     pub async fn dispatch_http(
         &self,
         dispatch: HttpDispatch,

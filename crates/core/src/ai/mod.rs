@@ -1,5 +1,3 @@
-//! 共享模型目录与本机 AI 执行。调用者拥有历史、工具执行和图数据。
-
 mod openai;
 mod types;
 
@@ -44,7 +42,6 @@ impl From<sqlx::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Numeric provider totals only; absent or invalid fields remain unknown.
 #[derive(Clone, Default)]
 pub struct Usage {
     pub input_tokens: Option<u64>,
@@ -54,8 +51,6 @@ pub struct Usage {
     pub finish_reasons: Vec<String>,
 }
 
-/// An exact dialect binding. Provider configuration is local to the execution
-/// call and can contain credentials. Implementations must not log its values.
 #[async_trait]
 pub trait Dialect: Send + Sync {
     fn validate_config(&self, config: &Value) -> Result<()>;
@@ -77,7 +72,6 @@ pub trait Dialect: Send + Sync {
         tools: &[FunctionTool],
         choice: Option<&ToolChoice>,
     ) -> Result<AssistantMessage>;
-    /// Optional usage-aware adapter surface; existing custom dialects remain compatible.
     async fn embed_with_usage(
         &self,
         config: &Value,
@@ -136,7 +130,6 @@ const MODEL_COLUMNS: &str =
     "id,provider,native_model_id,name,capabilities,enabled,created_at,updated_at";
 
 impl Core {
-    /// Model discovery traverses shared facts without needing a local dialect.
     pub async fn ai_model(&self, id: i64) -> Result<Option<Model>> {
         let row: Option<ModelRow> = sqlx::query_as(&format!(
             "SELECT {MODEL_COLUMNS} FROM inkcre.ai_models WHERE id=$1"
@@ -211,7 +204,6 @@ impl Ai {
         })
     }
 
-    /// Add a local implementation of an exact dialect present in the shared catalog.
     pub fn register(&mut self, id: String, dialect: Arc<dyn Dialect>) -> Result<()> {
         use std::collections::btree_map::Entry;
         if id.trim().is_empty() {
@@ -231,8 +223,6 @@ impl Ai {
         id: i64,
         requirement: &Requirement,
     ) -> Result<(ExecutionRow, &dyn Dialect)> {
-        // One read obtains a consistent model/provider pair and returns its
-        // connection before any adapter opens a network request.
         let row: ExecutionRow = sqlx::query_as(
             "SELECT m.native_model_id,m.enabled AS model_enabled,m.capabilities,\
              p.id AS provider_id,p.dialect,p.enabled AS provider_enabled,p.config FROM inkcre.ai_models m \
@@ -267,8 +257,6 @@ impl Ai {
         Ok((row, adapter))
     }
 
-    /// Static eligibility, without a provider probe. Infrastructure errors are
-    /// distinguishable from a Peer that simply lacks execution capability.
     pub async fn can_execute(&self, model: i64, requirement: &Requirement) -> Result<bool> {
         match self.target(model, requirement).await {
             Ok(_) => Ok(true),

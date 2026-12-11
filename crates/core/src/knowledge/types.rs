@@ -81,8 +81,6 @@ impl From<TextOptions> for ReadOptions {
     }
 }
 
-/// A decoder receives an instance-local content snapshot and explicit effect options.
-/// Ordinary persisted-record reads do not call `validate_content` again.
 #[async_trait]
 pub trait Resolver: Send + Sync {
     fn descriptor(&self) -> ResolverDescriptor;
@@ -139,12 +137,10 @@ pub struct StorageDescriptor {
     pub writable: bool,
 }
 
-/// Storage owns opaque pointer mechanics and bytes, never MIME or information kind.
 #[async_trait]
 pub trait StorageHandler: Send + Sync {
     fn descriptor(&self) -> StorageDescriptor;
     async fn read(&self, core: &crate::Core, storage: &Storage, pointer: &str) -> Result<Vec<u8>>;
-    /// PostgreSQL handlers override this to observe uncommitted writes in a graph UoW.
     async fn read_in(
         &self,
         core: &crate::Core,
@@ -162,8 +158,6 @@ pub trait StorageHandler: Send + Sync {
     }
 }
 
-/// Native PostgreSQL writes share the supplied graph transaction. An external
-/// handler owns its external effects; a SQL rollback cannot reverse those effects.
 #[async_trait]
 pub trait WritableStorageHandler: Send + Sync {
     async fn create(

@@ -1,4 +1,3 @@
-//! DAV property discovery and projection share one authority with REPORT responses.
 use crate::{
     Error, Result,
     graph::{Collection, Graph, Resource},

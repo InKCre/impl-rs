@@ -1,4 +1,3 @@
-//! Instance-owned standard OTLP protobuf export of explicit metadata only.
 use super::*;
 use opentelemetry_proto::tonic::{
     collector::{
@@ -301,7 +300,6 @@ impl Exporter {
         }
         self.stop.send_replace(true);
         let tasks = std::mem::take(&mut *self.tasks.lock().await);
-        // Connections own <=30s request budgets. All signal drains run concurrently.
         futures_util::future::join_all(tasks.into_iter().map(|mut task| async move {
             if timeout(Duration::from_secs(32), &mut task).await.is_err() {
                 task.abort();

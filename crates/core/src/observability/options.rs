@@ -2,7 +2,6 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Caller-local destinations and credentials. This type is deliberately not serializable.
 #[derive(Clone, Default)]
 pub struct LocalOptions {
     pub loki_url: Option<String>,

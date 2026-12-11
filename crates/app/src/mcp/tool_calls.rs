@@ -1,5 +1,3 @@
-//! MCP's per-item correlation and preview contracts; Core owns the business reads.
-
 use super::{
     Result,
     delivery::{ToolOutput, deliver},

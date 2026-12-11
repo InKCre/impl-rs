@@ -1,4 +1,3 @@
-//! Stateless MCP JSON responses over live, PAT-authorized Sink instances.
 mod delivery;
 mod skills;
 mod tool_calls;

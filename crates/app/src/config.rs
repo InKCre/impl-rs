@@ -98,7 +98,6 @@ pub struct TokenArgs {
 }
 
 pub fn load_env() -> Result<(), String> {
-    // 在 clap 读取 env 前处理全局参数；显式文件出错不得静默回退。
     let mut args = std::env::args_os().skip(1);
     let mut explicit = None;
     while let Some(arg) = args.next() {

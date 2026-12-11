@@ -11,7 +11,6 @@ pub async fn apply(request: Request, next: Next) -> Response {
         return next.run(request).await;
     };
 
-    // Protocol OPTIONS (e.g. CalDAV capability discovery) still goes to its handler.
     let preflight = request.method() == Method::OPTIONS
         && request
             .headers()

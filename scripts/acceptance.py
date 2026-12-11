@@ -29,7 +29,6 @@ def jwt(secret):
         return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=")
 
     now = int(time.time())
-    # 特意超过一天：准入契约不限制 lifetime。
     unsigned = b".".join([
         encoded({"alg": "HS256", "typ": "JWT"}),
         encoded({"role": "authenticated", "iss": "inkcre-peer", "aud": "inkcre-api",
@@ -91,7 +90,6 @@ class Journey:
         except HTTPError as error:
             if error.code == expected:
                 return None
-            # 不回显服务端响应，避免第三方错误包含业务数据或秘密。
             raise RuntimeError(f"{method} {path} 返回 HTTP {error.code}，预期 {expected}") from None
         with response:
             if response.status != expected:
@@ -202,7 +200,6 @@ class Journey:
 
         if self.args.extension_binary:
             self.plugin = quote("example/notes", safe="")
-            # catalog 已在启动时固定0.1，路径文件改变不能静默选择另一坐标。
             original = self.manifest_path.read_text()
             changed = json.loads(original)
             changed["version"] = "0.2.0"

@@ -1,4 +1,3 @@
-//! Bounded standard W3C carrier; no process-global context or baggage.
 use opentelemetry::{
     Context,
     propagation::TextMapPropagator,
@@ -52,7 +51,6 @@ pub struct TraceScope {
 }
 tokio::task_local! { static CURRENT: TraceScope; }
 impl TraceScope {
-    /// Carry an explicitly captured scope across a spawned task boundary.
     pub fn scope<F: Future>(&self, future: F) -> impl Future<Output = F::Output> {
         let scope = self.clone();
         let future = Box::pin(future);

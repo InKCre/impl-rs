@@ -82,11 +82,11 @@ async fn solved_item(
         ));
     }
     let mut full_text = full_text.first().copied();
-    if full_text.is_none() && materialize {
-        // 原始资料和已保存的图引用在来源配置撤回后仍可读取。按需获取失败不伪造正文。
-        if let Ok(result) = enrichment::full_text(core, request.input.block.id, false, true).await {
-            full_text = result.content_block_id;
-        }
+    if full_text.is_none()
+        && materialize
+        && let Ok(result) = enrichment::full_text(core, request.input.block.id, false, true).await
+    {
+        full_text = result.content_block_id;
     }
     Ok(SolvedItem {
         root,

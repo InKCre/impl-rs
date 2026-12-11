@@ -1,6 +1,3 @@
-//! Exact knowledge capabilities over persisted graph authority.
-//! Raw record reads remain available without a loaded Resolver or Storage handler.
-
 mod archive;
 mod audiovisual;
 mod builtins;
@@ -38,7 +35,6 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-/// A cheap handle sharing registrations with clones of one Core instance.
 #[derive(Clone)]
 pub struct Knowledge {
     core: Core,
@@ -151,7 +147,6 @@ impl Knowledge {
         self.reader(id).await?.invoke_value(method, arguments).await
     }
 
-    /// Input admission requires the exact local contract; ordinary `Core::block_get` does not.
     pub async fn create_block(&self, input: BlockInput) -> Result<Block> {
         self.validate_block_input(&input).await?;
         Ok(self.core.block_create(input).await?)
@@ -172,7 +167,6 @@ impl Knowledge {
             .validate_content(&content)?;
         Ok(())
     }
-    /// Validate a new representation inside a caller-owned graph/byte transaction.
     pub async fn validate_block_input_in(
         &self,
         connection: &mut PgConnection,
@@ -191,7 +185,6 @@ impl Knowledge {
             .resolver(&input.resolver)?
             .validate_content(&actual)
     }
-    /// Lock the row, validate its complete next representation, then update once.
     pub async fn patch_block(&self, id: i32, patch: BlockPatch) -> Result<Block> {
         let mut transaction = self.core.pool().begin().await?;
         let current:Block=sqlx::query_as("SELECT id,storage,resolver,content,created_at,updated_at FROM inkcre.blocks WHERE id=$1 FOR UPDATE")
@@ -209,12 +202,9 @@ impl Knowledge {
         Ok(block)
     }
 
-    /// Publish runtime capability metadata without replacing deployment-owned instances.
     pub async fn sync_storage_types(&self) -> Result<()> {
         let mut transaction = self.core.pool().begin().await?;
         for descriptor in self.registry.storages()? {
-            // Artifact-owned built-in catalog rows were admitted by impl-py.
-            // Equivalent Rust schemas must not overwrite their exact projections.
             if matches!(descriptor.id.as_str(), "http" | "postgresql_binary") {
                 continue;
             }
@@ -384,9 +374,6 @@ impl Knowledge {
     }
 }
 
-/// One Block's local snapshot and caches. Re-create the reader to observe a changed
-/// Block row. `refresh` bypasses its actual-byte/solved/relation snapshots; it grants
-/// no recomputation or mutation beyond an explicit `materialize_missing` option.
 pub struct ResolverContext {
     pub block: Block,
     pub knowledge: Knowledge,

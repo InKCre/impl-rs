@@ -88,7 +88,6 @@ impl Bot {
             .send()
             .await
             .map_err(|_| fail("Telegram file retrieval failed"))?;
-        // Cloud Bot API currently admits files up to 20 MiB. Preserve a bounded local envelope.
         read(response, 64 * 1024 * 1024).await
     }
     pub async fn notify(&self, message: &Value, outcome: &str) -> Result<()> {

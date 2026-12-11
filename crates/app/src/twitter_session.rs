@@ -1,5 +1,3 @@
-//! The host owns the browser session credential for the Twitter archive API.
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};

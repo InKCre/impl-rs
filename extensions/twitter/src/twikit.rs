@@ -1,4 +1,3 @@
-//! Explicit local Twikit transport; native archive mapping stays in Rust.
 use crate::{Result, conflict, db, invalid, official::Page, provider, schema::*};
 use inkcre_core::Core;
 use inkcre_extension_sdk::read_frame_with_limit;

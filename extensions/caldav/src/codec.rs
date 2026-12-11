@@ -1,4 +1,3 @@
-//! Bounded content-line codec. Unknown native properties and nested components survive edits.
 use crate::{Error, Result, schema::*};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,4 +1,3 @@
-//! Private, opt-in OTLP/HTTP protobuf forwarding. Callers cannot choose destinations.
 use super::*;
 use opentelemetry_proto::tonic::collector::{
     logs::v1::{ExportLogsServiceRequest, ExportLogsServiceResponse},
@@ -54,8 +53,6 @@ impl Relay {
                 Ok::<_, ()>(Some(deployment))
             })
             .await;
-            // A deployment identity is required for telemetry, independently of the
-            // selected observation recording backend's availability.
             if let Ok(Ok(Some(deployment))) = deployment {
                 deployment_id = Some(deployment.deployment_id);
                 for signal in ["traces", "logs", "metrics"] {

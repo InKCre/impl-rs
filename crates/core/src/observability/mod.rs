@@ -1,4 +1,3 @@
-//! Bounded recording and querying of the deployment-selected observation backend.
 mod exporter;
 mod loki;
 mod operation;
@@ -128,7 +127,6 @@ impl Runtime {
         runtime.core.bind_observability(&runtime);
         runtime
     }
-    /// Initialize opt-in metadata signals using this instance's private relay connections.
     pub async fn start_telemetry(&self, relay: Arc<Relay>, version: &str) {
         let exporter = Exporter::start(relay, self.peer_id, version).await;
         let old = self

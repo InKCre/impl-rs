@@ -97,7 +97,6 @@ impl Resolver for FileResolver {
     }
 }
 
-/// Byte-derived detection is evidence, never an implicit choice of Resolver.
 pub fn detect_media_type(content: &[u8]) -> Option<&'static str> {
     infer::get(content).map(|kind| kind.mime_type())
 }
@@ -210,8 +209,6 @@ impl Resolver for TextResolver {
     }
 }
 
-/// A JSON codec for an extension-owned exact Resolver ID. This does not invent
-/// `core.json.v1`; JSON encoding alone is not a semantic Resolver contract.
 pub struct JsonResolver {
     descriptor: ResolverDescriptor,
     content_schema: Value,
@@ -262,7 +259,6 @@ impl Resolver for JsonResolver {
         Ok(())
     }
     async fn solve(&self, context: &ResolverContext, options: ReadOptions) -> Result<Value> {
-        // Restore representation only; new-input validation belongs to admission.
         self.decode(&context.actual_content(options.refresh).await?)
     }
     async fn draft(&self, _core: &crate::Core, input: Value) -> Result<GraphDraft> {
@@ -271,7 +267,6 @@ impl Resolver for JsonResolver {
     }
 }
 
-/// Unicode BOMs are explicit; unmarked bytes must be strict UTF-8.
 pub fn decode_unicode_bytes(bytes: &[u8]) -> Result<String> {
     let invalid = || Error::InvalidInput("invalid Unicode content");
     if let Some(bytes) = bytes.strip_prefix(&[0xff, 0xfe, 0, 0]) {
@@ -331,7 +326,6 @@ pub fn decode_html_bytes(bytes: &[u8]) -> Result<String> {
     {
         return decode_unicode_bytes(bytes);
     }
-    // Only the bounded declaration prefix is parsed before charset selection.
     let prefix: String = bytes
         .iter()
         .take(4096)
@@ -363,8 +357,6 @@ pub fn decode_html_bytes(bytes: &[u8]) -> Result<String> {
         .ok_or(Error::InvalidInput("invalid declared HTML encoding"))
 }
 
-/// Convert saved HTML to text without fetching resources or executing scripts.
-/// This is a structural projection, not article-main-body extraction.
 pub fn html_text(source: &str) -> Result<String> {
     let document = Html::parse_document(source);
     let selector = Selector::parse("video,audio,source,track")
@@ -373,7 +365,6 @@ pub fn html_text(source: &str) -> Result<String> {
     for media in document.select(&selector) {
         for attribute in ["src", "poster"] {
             if let Some(address) = media.value().attr(attribute) {
-                // Append escaped anchors to retain media targets in text only.
                 let escaped = address
                     .replace('&', "&amp;")
                     .replace('"', "&quot;")

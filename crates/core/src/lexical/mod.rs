@@ -1,4 +1,3 @@
-//! Rebuildable Block lexical projections and PostgreSQL ranking.
 use crate::{
     Block, Core, Error, Job, JobType, Result,
     knowledge::{TextOptions, TextProjectionContext},

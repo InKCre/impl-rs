@@ -1,5 +1,3 @@
-//! Native MCP content blocks over live typed Resolver values.
-
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use inkcre_core::knowledge::ReadValue;
 use serde_json::{Value, json};
@@ -125,7 +123,6 @@ pub(super) fn pointer_keys(value: &Value, pointer: &str) -> Vec<Value> {
     keys
 }
 
-/// Python's ensure_ascii=False JSON separators also define the inline byte budget.
 pub(super) fn python_json(value: &Value) -> String {
     match value {
         Value::Array(items) => format!(

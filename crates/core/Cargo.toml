@@ -40,7 +40,6 @@ tracing.workspace = true
 unicode-casefold = "0.2"
 url.workspace = true
 roxmltree.workspace = true
-# ZipIterable preserves duplicate central-directory entries and has a pinned API.
 zip = { version = "=9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 uuid.workspace = true
 

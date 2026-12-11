@@ -1,4 +1,3 @@
-//! Profile-scoped semantic projections and cosine retrieval.
 use crate::{
     Core, Error, Job, JobType, Page, Result,
     ai::{Ai, Requirement},

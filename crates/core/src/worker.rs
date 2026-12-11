@@ -1,5 +1,3 @@
-//! 可嵌入的 Job 执行器；App 决定是否运行、唤醒频率与并发预算。
-
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
@@ -20,7 +18,6 @@ use uuid::Uuid;
 
 use crate::{Core, Error, Job, JobStatus, JobType, Result};
 
-/// One exact executable contract. Availability is checked before taking ownership.
 #[async_trait]
 pub trait JobHandler: Send + Sync {
     fn job_type(&self) -> JobType;
@@ -42,7 +39,6 @@ struct RegistryState {
     revision: AtomicU64,
 }
 
-/// Process-local handlers; their catalog rows remain deployment-owned after withdrawal.
 #[derive(Clone, Default)]
 pub struct JobRegistry(Arc<RegistryState>);
 
@@ -55,7 +51,6 @@ impl JobRegistry {
         self.register_owned(Uuid::nil(), handler)
     }
 
-    /// The same owner may replace its adapter; running old generations are cancelled.
     pub fn register_owned(&self, owner: Uuid, handler: Arc<dyn JobHandler>) -> Result<()> {
         let contract = handler.job_type();
         if contract.id.trim().is_empty()
@@ -141,7 +136,6 @@ fn registry_error() -> Error {
     Error::Conflict("Job handler registry is unavailable".into())
 }
 
-/// Handler checkpoints are persisted immediately; cancellation has no authority to roll them back.
 #[derive(Clone)]
 pub struct JobContext {
     core: Core,
@@ -169,7 +163,6 @@ impl JobContext {
     pub fn is_cancelled(&self) -> bool {
         *self.cancellation.borrow()
     }
-    /// Withdraw local execution capability without rewriting the shared abort intent.
     pub fn cancel(&self) {
         let _ = self.cancel.send(true);
     }
@@ -191,7 +184,6 @@ pub struct WorkerConfig {
     pub discovery_batch: usize,
     pub shutdown_grace: Duration,
     pub cancellation_grace: Duration,
-    /// Disable broad discovery when an embedding application explicitly admits only hints.
     pub discover_pending: bool,
 }
 
@@ -223,7 +215,6 @@ pub struct WorkerHandle {
     task: Option<JoinHandle<Result<()>>>,
 }
 
-/// A cloneable post-commit notification port without shutdown ownership.
 #[derive(Clone)]
 pub struct WorkerNotifier {
     accepting: Arc<AtomicBool>,
@@ -251,7 +242,6 @@ impl WorkerHandle {
     pub fn wake(&self) {
         self.wake.notify_one();
     }
-    /// Post-commit best-effort hint. Periodic discovery remains the normal recovery path.
     pub fn notify_job(&self, id: i64) -> bool {
         self.accepting.load(Ordering::Acquire) && self.hints.try_send(id).is_ok()
     }
@@ -423,7 +413,6 @@ impl Worker {
             }
         }
         accepting.store(false, Ordering::Release);
-        // Each execution observes the same stop channel, cancels its handler and closes independently.
         let drained = timeout(self.config.shutdown_grace, async {
             let mut failed = false;
             while let Some(result) = tasks.join_next().await {

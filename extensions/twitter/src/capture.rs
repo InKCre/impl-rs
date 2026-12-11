@@ -1,4 +1,3 @@
-//! Capture transport selection; all providers share the native archive transaction.
 use crate::{
     Result, conflict,
     official::Official,

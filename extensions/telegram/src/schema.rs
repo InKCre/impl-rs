@@ -113,7 +113,6 @@ pub fn schemas() -> Value {
     serde_json::from_str(include_str!("schemas.json")).expect("static canonical schemas")
 }
 
-// Legacy Pydantic datetime content admits RFC3339, naive ISO and Unix seconds/milliseconds.
 fn legacy_date<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<String, D::Error> {

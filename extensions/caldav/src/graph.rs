@@ -1,4 +1,3 @@
-//! DAV publications and graph-owned semantic values commit in one native transaction.
 use crate::{Error, Result, codec, schema::*};
 use chrono::{DateTime, Utc};
 use inkcre_core::{Block, BlockInput, Core, GraphTransaction, Relation, RelationInput};
@@ -526,7 +525,6 @@ pub async fn migrate(core: &Core) -> Result<()> {
     Ok(())
 }
 
-/// A resource remains readable when its publication is withdrawn.
 pub async fn solve_resource(core: &Core, id: i32) -> Result<ResourceContent> {
     let mut tx = transaction(core, false).await?;
     let block: Block = sqlx::query_as(

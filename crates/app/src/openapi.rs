@@ -1,4 +1,3 @@
-//! Request discovery generated from the same input types consumed by handlers.
 use axum::Json;
 use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Map, Value, json};
@@ -68,9 +67,6 @@ impl Document {
         self.operation(path, "patch", Some(schema), 200);
     }
 
-    /// Query extraction is route-owned in Axum, rather than embedded in body DTOs.
-    /// Keep these parameter declarations next to the public operation registrations;
-    /// request bodies continue to derive from the actual input types.
     fn query(&mut self, path: &str, method: &str, name: &str, schema: Value) {
         let parameter = json!({"name":name,"in":"query","required":false,"schema":schema,"style":"form","explode":true});
         self.paths[path][method]["parameters"]
@@ -118,8 +114,6 @@ impl Document {
         self.response(path,"get",200,json!({"type":"object","required":[name,"next_cursor"],"properties":{name:{"type":"array","items":row},"next_cursor":nullable(cursor)}}));
     }
     fn relation(&mut self) -> Value {
-        // entity_routes::relation_record is an explicit REST field projection of
-        // the actual serialized Relation, not a separately maintained DTO.
         let mut schema: Value = inkcre_core::Relation::json_schema(&mut self.responses).into();
         for (from, to) in [("from_", "from_block_id"), ("to_", "to_block_id")] {
             if let Some(properties) = schema["properties"].as_object_mut()
@@ -166,8 +160,6 @@ fn build() -> Value {
     let mut doc = Document::new();
     doc.json::<core::BlockInput>("/blocks", "post", 201);
     doc.patch::<core::BlockInput>("/blocks/{block_id}", &[]);
-    // POST accepts the persisted-endpoint producer form (including the runtime's
-    // from_/to_ aliases). PATCH publishes the canonical long-name REST DTO.
     doc.json::<core::RelationInput>("/relations", "post", 200);
     doc.patch::<crate::routes::RelationRequest>("/relations/{relation_id}", &[]);
     doc.json::<crate::entity_routes::CanonicalGraphForm>("/graph", "post", 200);
@@ -187,8 +179,6 @@ fn build() -> Value {
     for command in ["collect", "backfill"] {
         let path = format!("/sources/{{source_id}}/{command}");
         doc.json::<Object>(&path, "post", 201);
-        // source_routes::collect supplies {} when no body is sent; backfill is
-        // required, matching the frozen Python command admission contract.
         if command == "collect" {
             doc.paths[&path]["post"]["requestBody"]["required"] = json!(false);
         }
@@ -293,7 +283,6 @@ fn build() -> Value {
         None,
         200,
     );
-    // Public probes do not require Peer JWT. /heartbeat is an intentionally hidden alias.
     doc.operation("/livez", "get", None, 200);
     doc.paths["/livez"]["get"]["security"] = json!([]);
     doc.paths["/livez"]["get"]["responses"]["200"]["description"] =
@@ -304,9 +293,6 @@ fn build() -> Value {
         "200":{"description":"Ready; includes observed native PostgreSQL contract, profile, migration, runtime and lease diagnostics"},
         "503":{"description":"Not ready; diagnostics identify unavailable prerequisites"}
     });
-    // Canonical writes in source_routes/routes/agent_routes (d55a929), plus
-    // Sink query's existing asynchronous Job response. Do not advertise a
-    // Location for writes whose actual controller does not emit one.
     for (path, status) in [
         ("/sources", 201),
         ("/sources/{source_id}/collect", 201),
@@ -339,8 +325,6 @@ fn path_schema(name: &str) -> Value {
 }
 
 fn queries(doc: &mut Document) {
-    // Canonical list handlers in source/agent/ai/config/knowledge/extension routes
-    // and routes::resource_page omit a default limit to request all records.
     for path in [
         "/sources",
         "/crons",
@@ -364,7 +348,6 @@ fn queries(doc: &mut Document) {
         doc.page(path, json!({"type":"string"}));
     }
     doc.page("/peers", json!({"type":"string","format":"uuid"}));
-    // routes::JobPageQuery adds exact type/status filters and the canonical 20-row default.
     doc.query(
         "/jobs",
         "get",
@@ -380,7 +363,6 @@ fn queries(doc: &mut Document) {
     doc.query("/jobs", "get", "type", nullable(json!({"type":"string"})));
     use inkcre_core::JobStatus;
     doc.query("/jobs","get","status",nullable(json!({"type":"string","enum":[JobStatus::Pending,JobStatus::Running,JobStatus::Finished,JobStatus::Failed,JobStatus::TimedOut,JobStatus::Aborted]})));
-    // routes::RecentBlocksQuery and block_neighborhood's repeated query parser.
     doc.query(
         "/blocks/recent",
         "get",
@@ -413,7 +395,6 @@ fn queries(doc: &mut Document) {
         json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
     );
     doc.query(path, "get", "cursor", nullable(json!({"type":"integer"})));
-    // source_routes::CommandQuery; zero/negative values are rejected by Job admission.
     for command in ["collect", "backfill"] {
         doc.query(
             &format!("/sources/{{source_id}}/{command}"),
@@ -422,8 +403,6 @@ fn queries(doc: &mut Document) {
             nullable(json!({"type":"integer","exclusiveMinimum":0})),
         );
     }
-    // The peer-routing DTO is shared by the two retrieval controllers, and the
-    // extension management controller owns the same routing field independently.
     for (path, method) in [
         ("/retrieval/lexical", "post"),
         ("/retrieval/semantic", "post"),
@@ -471,7 +450,6 @@ fn response_refs(value: &mut Value) {
     }
 }
 fn tagged_record(mut schema: Value, kind: &str) -> Value {
-    // Canonical PATCH handlers append the entity discriminator to their record.
     schema["properties"]["type"] = json!({"const":kind,"type":"string"});
     if let Some(required) = schema["required"].as_array_mut() {
         required.push(json!("type"));
@@ -480,9 +458,6 @@ fn tagged_record(mut schema: Value, kind: &str) -> Value {
 }
 fn responses(doc: &mut Document) {
     use inkcre_core::{self as core, agent, cron, source};
-    // Remaining controllers intentionally return serde_json::Value (discovery,
-    // providers, graph projections). Describe their actual dynamic JSON contract,
-    // rather than pretending they serialize one of the central record DTOs.
     for methods in doc.paths.values_mut() {
         for operation in methods.as_object_mut().expect("path methods").values_mut() {
             for (status, response) in operation["responses"]
@@ -578,8 +553,6 @@ fn responses(doc: &mut Document) {
         .remove("x-inkcre-dynamic-json");
     telemetry["content"] =
         json!({"application/x-protobuf":{"schema":{"type":"string","format":"binary"}}});
-    // Resolver and batch entity reads may return typed bytes or multipart MIME,
-    // in addition to their JSON projection, as implemented by content::response.
     for (path, method) in [
         ("/blocks/{block_id}/resolver/methods/{method}", "post"),
         ("/entities/get", "post"),
@@ -592,8 +565,6 @@ fn responses(doc: &mut Document) {
 }
 
 fn observation_operations(doc: &mut Document) {
-    // The top-level input is the real controller DTO. Nested provider query and
-    // record objects stay opaque; Request::validate owns their value constraints.
     let mut body: Value =
         inkcre_core::observability::Request::json_schema(&mut doc.generator).into();
     body["properties"]["action"] = json!({"type":"string","enum":["status","query","ingest"]});

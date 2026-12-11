@@ -1,4 +1,3 @@
-//! Whole-extension OAuth setup. Authorization transitions are owned by one database row.
 use crate::{Result, conflict, db, invalid, official, provider, schema::EXTENSION};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};

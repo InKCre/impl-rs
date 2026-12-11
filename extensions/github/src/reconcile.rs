@@ -18,7 +18,6 @@ pub async fn run(
     observed_config: Value,
 ) -> Result<Value> {
     let mut tx = core.pool().begin().await.map_err(db)?;
-    // Node identities are global across GitHub sources in the shared graph.
     sqlx::query("SELECT pg_advisory_xact_lock(17856291)")
         .execute(&mut *tx)
         .await

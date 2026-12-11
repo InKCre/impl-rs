@@ -529,8 +529,6 @@ fn response_usage(bytes: &[u8], stream: bool) -> Usage {
                     usage.cache_read_input_tokens = next.cache_read_input_tokens;
                     usage.reasoning_output_tokens = next.reasoning_output_tokens;
                 }
-                // Match the adapter's first-choice aggregation; terminal usage-only
-                // chunks replace totals without erasing the known finish reason.
                 if let Some(reason) = value
                     .get("choices")
                     .and_then(Value::as_array)

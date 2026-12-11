@@ -1,5 +1,3 @@
-//! IMAP BODYSTRUCTURE/MIME parsing uses imap-proto and mailparse.
-//! Optional OBJECTID/QRESYNC values stay inside this adapter's narrow raw-command seam.
 use crate::session::{Session, Stream};
 use crate::{Result, fail, schema::*};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -66,9 +64,7 @@ impl Adapter {
         let transport: Box<dyn Stream> = if parameters.security == Security::Plain {
             Box::new(socket)
         } else {
-            // Native trust store, certificate-chain validation and hostname verification remain enabled.
             let mut builder = native_tls::TlsConnector::builder();
-            // This is trusted process configuration, never a Source-supplied trust override.
             if let Some(path) = std::env::var_os("SSL_CERT_FILE") {
                 let metadata = std::fs::metadata(&path)
                     .map_err(|_| fail("Cannot read Mail TLS trust bundle"))?;

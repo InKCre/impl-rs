@@ -2,7 +2,6 @@ use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Knowledge failures distinguish unavailable contracts from absent projections.
 #[derive(Debug, Error)]
 pub enum Error {
     #[error(transparent)]

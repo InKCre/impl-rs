@@ -1,4 +1,3 @@
-//! Telegram entities use UTF-16 code-unit offsets, including astral characters.
 use crate::{Result, fail};
 use serde_json::Value;
 pub fn escape(s: &str) -> String {

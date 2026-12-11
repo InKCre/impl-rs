@@ -30,8 +30,6 @@ const FD_INPUT: [&str; 6] = [
     "-i",
 ];
 
-/// Local executables used as bounded format inspectors for storage-backed media.
-/// The embedding application supplies the directory; the SDK reads no environment configuration.
 pub struct MediaTools {
     probe: PathBuf,
     ffmpeg: PathBuf,
@@ -58,7 +56,6 @@ impl MediaTools {
         })
     }
 
-    /// Diagnose a missing input protocol before the Peer admits media requests.
     pub async fn verify(&self) -> Result<()> {
         for program in [&self.probe, &self.ffmpeg] {
             let mut command = Command::new(program);
@@ -87,7 +84,6 @@ impl MediaTools {
         Ok(())
     }
 
-    /// Supply local inspection tools for the built-in audio and video Resolvers.
     pub fn register(self, core: &Core) -> Result<()> {
         core.media_tools
             .set(self)

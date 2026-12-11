@@ -107,7 +107,6 @@ impl WritableStorageHandler for PostgreSqlStorage {
     }
 }
 
-/// Configuration is parsed at execution; persisted-row reads do not require this handler.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HttpStorageConfig {

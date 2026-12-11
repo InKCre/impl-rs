@@ -1,4 +1,3 @@
-//! Fixed-name operation scopes. Cancellation and errors never capture business payloads.
 use super::{propagation::TraceScope, *};
 use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
 use opentelemetry_proto::tonic::trace::v1::{
@@ -129,7 +128,6 @@ impl Operation {
             state.attributes.extend(exporter::admitted(&values));
         }
     }
-    /// Supply unit-owned terminal labels even when its future is cancelled.
     pub fn set_failure_attribute(&self, key: &'static str, error: Value, cancelled: Value) {
         if !exporter::allowed(key) {
             return;
@@ -152,8 +150,6 @@ impl Operation {
         self.scope.clone()
     }
     pub fn scope<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
-        // Box before constructing the async state: nested AI/Agent futures must
-        // not multiply their stack footprint on the default Tokio worker stack.
         let future = Box::pin(future);
         async move {
             let scope = self.scope.clone();
@@ -166,7 +162,6 @@ impl Operation {
             result
         }
     }
-    /// Result errors are classified without recording their Display/Debug representation.
     pub fn run<T, E, F: Future<Output = std::result::Result<T, E>>>(
         self,
         future: F,
@@ -292,7 +287,6 @@ impl Core {
     ) -> Operation {
         Operation::new(self, name, attributes, None, None, SpanKind::Client as i32)
     }
-    /// An HTTP/server span follows the validated W3C remote parent.
     pub fn server_operation(
         &self,
         name: &'static str,
@@ -308,7 +302,6 @@ impl Core {
             SpanKind::Server as i32,
         )
     }
-    /// A separately scheduled execution starts a new trace and links submission causality.
     pub fn linked_operation(
         &self,
         name: &'static str,

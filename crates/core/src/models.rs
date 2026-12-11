@@ -303,7 +303,6 @@ pub struct GraphPath {
     pub relation_ids: Vec<i32>,
 }
 
-/// Shared submission and configuration boundaries validate once, before writes.
 pub fn validate_json(schema: &Value, value: &Value) -> crate::Result<()> {
     let validator = jsonschema::options()
         .with_draft(jsonschema::Draft::Draft202012)

@@ -1,4 +1,3 @@
-//! CalDAV/CardDAV REPORT selection and bounded query evaluation.
 use crate::{
     Error, Result, codec,
     graph::Graph,

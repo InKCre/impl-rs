@@ -1,4 +1,3 @@
-//! Bounded metadata-only queries, without reading content or configuration.
 use crate::{Core, Error, Result};
 use serde_json::Value;
 impl Core {
