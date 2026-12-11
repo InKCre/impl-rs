@@ -1,4 +1,3 @@
-//! Shared Peer HTTP v1 discovery and one-shot delegation.
 use crate::{Capability, Core, Error, Peer, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +22,6 @@ pub enum DelegationError {
     Core(#[from] Error),
 }
 
-/// Caller-local transport credentials. Never serialize into advertisements.
 #[derive(Clone)]
 pub struct PeerHttpOptions {
     pub jwt_secret: String,
@@ -55,7 +53,6 @@ impl HttpInbound {
     }
 }
 
-/// Construct an advertisement only after the actual business handler is installed.
 pub fn http_advertisement(
     capability: &str,
     method: &str,
@@ -119,13 +116,11 @@ fn normalize_map(
 }
 
 impl Core {
-    /// Excludes self and expired leases using the database clock.
     pub async fn peer_candidates(&self, self_id: Uuid, target: Option<Uuid>) -> Result<Vec<Peer>> {
         Ok(sqlx::query_as(&format!("SELECT {} FROM inkcre.peers WHERE id<>$1 AND lease_expires_at>statement_timestamp() AND ($2::uuid IS NULL OR id=$2)", super::PEER_COLUMNS))
             .bind(self_id).bind(target).fetch_all(self.pool()).await?)
     }
 
-    /// Failover is permitted only when the transport proves non-execution.
     pub async fn peer_delegate(
         &self,
         self_id: Uuid,
@@ -262,8 +257,6 @@ impl Core {
                 let mut request = request.build().map_err(|_| DelegationError::Protocol)?;
                 let carrier = self.trace_carrier();
                 if let Some(parent) = carrier.traceparent {
-                    // The transport owns Trace Context, including removal of duplicate
-                    // caller headers. No baggage or caller-supplied tracing fields leak in.
                     request.headers_mut().remove("traceparent");
                     request.headers_mut().remove("tracestate");
                     request.headers_mut().insert(
@@ -349,7 +342,6 @@ pub struct HttpCapability {
 }
 
 impl Core {
-    /// Publish from the owner-controlled config and actual installed inbound routes.
     pub async fn peer_publish_http(&self, id: Uuid, routes: &[HttpCapability]) -> Result<()> {
         let mut tx = self.pool().begin().await?;
         let config: Value =

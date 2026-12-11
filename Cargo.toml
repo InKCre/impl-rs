@@ -15,6 +15,7 @@ members = [
     "extensions/rss",
     "extensions/telegram",
     "extensions/twitter",
+    "tools/xtask",
 ]
 exclude = ["vendor/ext-reg/runtimes/core-rs"]
 resolver = "3"

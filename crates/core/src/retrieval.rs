@@ -1,5 +1,3 @@
-//! Coordination across independent retrieval owners.
-
 use serde::{Deserialize, Serialize};
 
 use crate::{Core, Result, lexical, semantic};
@@ -13,8 +11,6 @@ pub enum Mode {
     Hybrid,
 }
 
-/// Each selected branch preserves its owner's result and diagnostic.
-/// An absent branch was not requested.
 pub struct Branches {
     pub lexical: Option<Result<lexical::LexicalResult>>,
     pub semantic: Option<Result<semantic::Retrieval>>,

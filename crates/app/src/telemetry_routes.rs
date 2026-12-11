@@ -84,7 +84,6 @@ fn error(error: RelayError) -> ApiError {
     };
     ApiError::new(status, "telemetry_unavailable", error.to_string())
 }
-/// Application-only environment adapter. Core SDK users pass LocalOptions directly.
 pub fn local_options() -> LocalOptions {
     let mut options = LocalOptions {
         telemetry_enabled: boolean("OBSRV__TELEMETRY_ENABLED"),

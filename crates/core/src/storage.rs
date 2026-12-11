@@ -52,11 +52,9 @@ impl Core {
             .rows_affected()
             > 0)
     }
-    /// Pointer grammar is owned by the PostgreSQL storage implementation.
     pub fn postgresql_blob_pointer(id: Uuid) -> String {
         serde_json::json!({"blob_id":id}).to_string()
     }
-    /// Hydrate through this Core's exact Storage registry without loading a Resolver.
     pub async fn block_content(&self, id: i32) -> Result<HydratedContent> {
         let block = self.block_get(id).await?.ok_or(Error::NotFound("block"))?;
         self.knowledge()

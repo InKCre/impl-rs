@@ -498,7 +498,6 @@ def main():
           == b"\x00mail-attachment\xff"
         )
         assert len(multipart_paths) >= 2
-        # Canonical reply/reference projections recurse; a graph cycle stays finite.
         parent_id = solved["references"][0]["block"]["id"]
         parent_root = solved["references"][0]["solved_content"]["root"]
         parent_root["subject"] = "Thread parent"
@@ -536,7 +535,6 @@ def main():
         state["phase"] = 2
         third = job()
         assert third["state"]["counts"]["removals"] == 1
-        # Reset epoch invalidates locators and preserves canonical emails.
         latest_email = next(
           e["to_block_id"]
           for e in outgoing(mailbox)
@@ -566,12 +564,10 @@ def main():
         ]
         assert contains and all(e["uid_validity"] == 456 for e in contains)
         assert block(email)["id"] == email
-        # Rotate the secret without changing the accepted access binding.
         setup = source["config"]
         setup["parameters"]["password"] = "fixture-rotated"  # noqa: S105 — loopback fixture
         journey.request("PATCH", f"/sources/{source['id']}", {"config": setup})
         job()
-        # Access-context changes require another Source.
         setup = source["config"]
         setup["parameters"]["username"] = "other-context"
         journey.request("PATCH", f"/sources/{source['id']}", {"config": setup})
@@ -621,7 +617,6 @@ def main():
           private_log.chmod(0o600)
         if source and journey.process and journey.process.poll() is None:
           source = journey.request("GET", f"/sources/{source['id']}")
-          # Only traverse newly created nodes connected to this fixture's Sources.
           pending = []
           for identity in sources:
             live = journey.request("GET", f"/sources/{identity}")

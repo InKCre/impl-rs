@@ -50,7 +50,6 @@ impl GraphDraft {
 }
 
 impl Knowledge {
-    /// The exact Resolver owns input grammar; drafting itself has no persistence effect.
     pub async fn draft(&self, resolver: &str, input: serde_json::Value) -> Result<GraphDraft> {
         let decoder = self.registry().resolver(resolver)?;
         let contract = decoder
@@ -70,15 +69,12 @@ impl Knowledge {
         Ok(result)
     }
 
-    /// Compose graph and byte writes in the caller's transaction. On an error the
-    /// caller must roll back its unit of work, including any already-created blobs.
     pub async fn persist_draft(
         &self,
         connection: &mut PgConnection,
         draft: &GraphDraft,
     ) -> Result<PersistedDraft> {
         draft.validate()?;
-        // Validate every new representation before writing graph rows.
         for block in &draft.blocks {
             self.validate_block_input_in(connection, &block.block)
                 .await?;

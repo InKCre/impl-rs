@@ -45,8 +45,6 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Only explicit canonical writes translate database-owned FK/CHECK conflicts.
-/// Reads, transport failures and generated-key collisions retain server-failure semantics.
 pub(crate) fn database_write(error: inkcre_core::Error) -> ApiError {
     if let inkcre_core::Error::DatabaseConstraint(sql_error)
     | inkcre_core::Error::Database(sql_error) = &error
@@ -64,8 +62,6 @@ pub(crate) fn database_write(error: inkcre_core::Error) -> ApiError {
     error.into()
 }
 
-/// Ordinary command admission treats an unknown type or unsupported command as invalid input.
-/// Missing Source/Sink/Agent records retain their independent 404 semantics.
 pub(crate) fn command_admission(error: inkcre_core::Error) -> ApiError {
     match error {
         inkcre_core::Error::NotFound("job type") => ApiError::invalid("unknown Job type"),
@@ -150,7 +146,6 @@ impl<S: Send + Sync> FromRequest<S> for ApiBytes {
     }
 }
 
-/// JSON extraction keeps parse failures inside the public error envelope.
 pub struct ApiJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for ApiJson<T>

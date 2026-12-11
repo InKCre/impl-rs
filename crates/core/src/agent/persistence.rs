@@ -1,4 +1,3 @@
-//! Whole-thread persistence boundary. Implementations commit each append atomically.
 use super::*;
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

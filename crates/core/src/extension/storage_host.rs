@@ -1,5 +1,3 @@
-//! Lease-bound Storage calls from an extension operation to this Core.
-
 use inkcre_extension_sdk::{
     HostStorageCall, HostStorageOperation, HostStorageReply, HostStorageValue,
     MAX_STORAGE_CONTENT_BYTES, PROTOCOL_VERSION, RpcError, StorageBytes,
@@ -11,8 +9,6 @@ tokio::task_local! {
     static BORROWED_STORAGE: ();
 }
 
-/// A borrowed handler cannot queue for another extension's in-flight operation.
-/// The other extension might itself be waiting on this operation.
 pub(super) fn is_borrowed_storage() -> bool {
     BORROWED_STORAGE.try_with(|_| ()).is_ok()
 }

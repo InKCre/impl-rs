@@ -1,5 +1,3 @@
-//! Shared Sink identity, configuration, and Agent Query execution.
-
 use std::sync::Arc;
 
 use async_trait::async_trait;

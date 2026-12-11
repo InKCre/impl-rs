@@ -1,5 +1,3 @@
-//! 将纯 SDK 协议适配为 Core 本机业务 trait；没有对 ExtensionHost 的反向强引用。
-
 use async_trait::async_trait;
 use inkcre_extension_sdk as wire;
 use serde_json::Value;
@@ -108,7 +106,6 @@ impl RuntimeLink {
             },
             result = process.call(method, params, None) => result.map_err(core_error),
         };
-        // select 已丢弃被取消的 RPC future，guard 会发出 kill；回收后才返回 executor。
         if !process.is_alive() {
             process.terminate().await;
         }

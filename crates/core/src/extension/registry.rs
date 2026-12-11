@@ -1,5 +1,3 @@
-//! Acquisition from one deployment-selected Registry origin.
-
 use std::{path::PathBuf, time::Duration};
 
 use semver::{Version, VersionReq};

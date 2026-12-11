@@ -9,8 +9,6 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-// Tokens are generated after decoding each response and only resolve against
-// this invocation's byte map. Authored JSON has no reserved object shape.
 static BINARIES: OnceLock<Mutex<BTreeMap<String, Vec<u8>>>> = OnceLock::new();
 pub fn binary(bytes: Vec<u8>) -> Value {
     let id = uuid::Uuid::new_v4().to_string();

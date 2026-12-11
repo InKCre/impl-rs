@@ -226,7 +226,6 @@ async fn serve(args: ServeArgs) -> Result<(), String> {
             .map_err(|error| error.to_string())?,
         None => host,
     };
-    // A Peer that opts out of leasing remains ready to serve direct requests.
     let lease_valid = Arc::new(AtomicBool::new(true));
     let (stop_tx, mut stop_rx) = watch::channel(false);
     let mut reconcile_stop = stop_rx.clone();
@@ -276,7 +275,6 @@ async fn serve(args: ServeArgs) -> Result<(), String> {
             }
         })
     });
-    // 扩展的初始化可能等待外部 I/O；恢复期间也要续租并允许正常退出。
     let restored = tokio::select! {
         result=host.restore()=>Some(result),
         _=shutdown_signal()=>None,
@@ -317,9 +315,8 @@ async fn serve(args: ServeArgs) -> Result<(), String> {
     let worker = worker.map(Worker::start);
     let notifier = worker.as_ref().map(|handle| handle.notifier());
     let cron = cron.map(CronScheduler::start);
-    let runtime_task = tokio::spawn(async move {
+    let background_shutdown_task = tokio::spawn(async move {
         let _ = runtime_stop.changed().await;
-        // 同时撤回 Cron 生产与 Job admission，待执行收尾后再由外层停止插件。
         tokio::join!(
             async move {
                 if let Some(cron) = cron
@@ -375,7 +372,7 @@ async fn serve(args: ServeArgs) -> Result<(), String> {
         let _ = lease_task.await;
     }
     let _ = reconcile_task.await;
-    let _ = runtime_task.await;
+    let _ = background_shutdown_task.await;
     host.shutdown().await;
     observations.shutdown_telemetry().await;
     telemetry.shutdown();

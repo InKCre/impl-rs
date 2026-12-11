@@ -208,7 +208,6 @@ pub async fn run(
     let mut diagnostics = snapshot.diagnostics;
     diagnostics.extend(primary.skipped);
     let mut result = json!({"snapshot_observed_at":observed,"feed":primary.feed,"items":counts,"primary_item_block_ids":ids,"diagnostics":diagnostics});
-    // primary graph与cursor已经同事务落地；后续可重建的enrichment不阻塞来源进度。
     core.job_patch_state(job, &result).await?;
     let fetch_full_text = job_config.fetch_full_text.unwrap_or(config.fetch_full_text);
     let download_enclosures = job_config

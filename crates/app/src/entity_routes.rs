@@ -71,7 +71,7 @@ enum GraphId<'a> {
     Local(&'a str),
     Persisted(i32),
 }
-fn graph_id(raw: &RawValue) -> Result<GraphId<'_>, ApiError> {
+fn parse_graph_id(raw: &RawValue) -> Result<GraphId<'_>, ApiError> {
     let token = raw.get();
     let (negative, digits) = token
         .strip_prefix('-')
@@ -100,12 +100,12 @@ struct CanonicalGraphSubmission {
     blocks: Vec<CanonicalGraphMapping>,
 }
 impl CanonicalGraphForm {
-    fn normalize(self) -> Result<(GraphInput, BTreeMap<i32, Box<RawValue>>), ApiError> {
+    fn normalize_local_ids(self) -> Result<(GraphInput, BTreeMap<i32, Box<RawValue>>), ApiError> {
         let mut local = BTreeMap::new();
-        let mut originals = BTreeMap::new();
+        let mut original_local_ids = BTreeMap::new();
         let mut blocks = Vec::with_capacity(self.blocks.len());
         for (index, block) in self.blocks.into_iter().enumerate() {
-            let GraphId::Local(key) = graph_id(&block.id)? else {
+            let GraphId::Local(key) = parse_graph_id(&block.id)? else {
                 return Err(ApiError::invalid("new Block IDs must be negative"));
             };
             let id = i32::try_from(index)
@@ -116,7 +116,7 @@ impl CanonicalGraphForm {
             if local.insert(key.to_owned(), id).is_some() {
                 return Err(ApiError::invalid("GraphForm new Block IDs must be unique"));
             }
-            originals.insert(id, block.id);
+            original_local_ids.insert(id, block.id);
             blocks.push(DraftBlock {
                 id,
                 block: BlockInput {
@@ -126,7 +126,7 @@ impl CanonicalGraphForm {
                 },
             });
         }
-        let endpoint = |raw: &RawValue| match graph_id(raw)? {
+        let endpoint = |raw: &RawValue| match parse_graph_id(raw)? {
             GraphId::Local(key) => local.get(key).copied().ok_or_else(|| {
                 ApiError::invalid("GraphForm contains an undeclared local Block ID")
             }),
@@ -143,7 +143,7 @@ impl CanonicalGraphForm {
                 })
             })
             .collect::<Result<Vec<_>, ApiError>>()?;
-        Ok((GraphInput { blocks, relations }, originals))
+        Ok((GraphInput { blocks, relations }, original_local_ids))
     }
 }
 async fn submit_graph(
@@ -156,7 +156,7 @@ async fn submit_graph(
         return Ok(Json(state.core.submit_graph(form).await?).into_response());
     }
     let form: CanonicalGraphForm = serde_json::from_str(raw.get()).map_err(|_| invalid_graph())?;
-    let (form, mut originals) = form.normalize()?;
+    let (form, mut original_local_ids) = form.normalize_local_ids()?;
     let result = state
         .core
         .submit_graph(form)
@@ -166,7 +166,7 @@ async fn submit_graph(
         .blocks
         .into_iter()
         .map(|mapping| {
-            let local_id = originals
+            let local_id = original_local_ids
                 .remove(&mapping.local_id)
                 .expect("submitted command-local identity");
             CanonicalGraphMapping {
@@ -175,7 +175,6 @@ async fn submit_graph(
             }
         })
         .collect();
-    // Serialize RawValue directly; converting through serde_json::Value would round large IDs.
     Ok(Json(CanonicalGraphSubmission { blocks }).into_response())
 }
 

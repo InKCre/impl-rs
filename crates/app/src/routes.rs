@@ -203,7 +203,6 @@ async fn request_timeout(State(state): State<AppState>, request: Request, next: 
             )
         })
     {
-        // OTLP relay already applies the configured signal deadline to body and upstream I/O.
         return next.run(request).await;
     }
     match tokio::time::timeout(state.timeout, next.run(request)).await {
@@ -234,13 +233,10 @@ fn default_limit() -> i64 {
     50
 }
 
-/// Root REST resources use their named Python contract; the versioned API keeps SDK pages.
 pub(crate) fn legacy_uri(uri: &axum::http::Uri) -> bool {
     uri.path() == "/api/v1" || uri.path().starts_with("/api/v1/")
 }
 
-/// Read SDK-sized batches without imposing the SDK's page-size ceiling on REST.
-/// An omitted canonical limit means all rows, matching the authoritative API.
 pub(crate) async fn resource_page<T, C, F, Fut>(
     uri: &axum::http::Uri,
     name: &str,
@@ -681,7 +677,6 @@ async fn extension_patch_config(
 }
 
 pub(crate) fn extension_error(error: inkcre_core::extension::Error) -> ApiError {
-    // 插件可能把凭据放入错误文本；HTTP 保持固定错误，不能转发原始子进程输出。
     use inkcre_core::extension::Error;
     let (status, code, message) = match error {
         Error::Core(error) => return error.into(),

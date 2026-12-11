@@ -144,6 +144,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        # 不展开驱动或子进程异常，避免输出连接串和口令。
         print(str(error) if isinstance(error, RuntimeError) else "开发数据库操作失败，详情保留在本机私密日志", file=sys.stderr)
         sys.exit(1)

@@ -272,7 +272,6 @@ class RuntimeJourney(Journey):
         self.env.pop("INKCRE_NO_CRON", None)
         self.start()
         self.plugin_ready()
-        # 专用Source使Cron产生的工作与其他采集互不混淆。
         cron_source = self.source("extensions.rss.rss.Source", "/feed.xml", fetch_full_text=False)
         cron = self.request("POST", "/api/v1/crons", {"schedule": "* * * * *", "enabled": True,
                            "job_type": "core.source.collect.v1", "job_parameters": {"source": cron_source, "config": {}}}, expected=201)

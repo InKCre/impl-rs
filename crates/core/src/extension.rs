@@ -1,5 +1,3 @@
-//! 可信本地 executable 扩展宿主。持久 selection/intent 和进程 running 分别管理。
-
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -147,7 +145,6 @@ struct ProcessControl {
     restartable: AtomicBool,
 }
 
-/// 只记录本次启动的注册身份；registry 中的 adapter 只持 Weak<Process>。
 struct Publication {
     owner: Uuid,
     knowledge: Arc<crate::knowledge::Registry>,
@@ -206,7 +203,6 @@ impl Drop for ProcessControl {
     }
 }
 
-/// future 被取消时撤销业务能力并立即结束实际子进程；不留下失配的协议流。
 struct KillOnCancel {
     control: Arc<ProcessControl>,
     completed: bool,
@@ -293,7 +289,6 @@ impl Process {
         if !self.is_alive() {
             return Err(Error::Runtime("扩展进程已不可用".into()));
         }
-        // 排队尚未取得协议流，超时只撤销这个等待者，不触发进程取消 guard。
         let mut io = match deadline {
             Some(deadline) => timeout_at(deadline, self.io.lock())
                 .await
@@ -419,7 +414,6 @@ impl Process {
                 let reply = storage_host::respond(&self.core, call).await;
                 write_frame_with_limit(&mut io.input, &reply, MAX_STORAGE_FRAME_BYTES).await?;
             };
-            // 显式区分成功的 null 和缺失 result；serde Option 单独无法表达此差异。
             let object = raw
                 .as_object()
                 .ok_or_else(|| Error::Runtime("响应必须是对象".into()))?;
@@ -478,7 +472,6 @@ impl Process {
         if let Some(publication) = publication {
             publication.withdraw();
         }
-        // 长任务持有 RPC 锁时不等待它自然结束；撤销能力后直接终止进程。
         if let Ok(mut io) = self.io.try_lock() {
             let _ = self
                 .exchange(&mut io, "stop", Value::Null, Some(STOP_TIMEOUT))
@@ -503,13 +496,11 @@ impl ExtensionHost {
         }
     }
 
-    /// 将执行端的已准入连接能力显式传给可信插件。不会写入manifest或状态响应。
     pub fn with_database_url(mut self, database_url: String) -> Self {
         self.database_url = Some(database_url.into());
         self
     }
 
-    /// Grant the trusted runtime descriptor to active Twitter processes on this Peer.
     pub fn with_twitter_twikit_runtime(mut self, path: PathBuf) -> Result<Self> {
         if !path.is_absolute() {
             return Err(Error::Invalid(
@@ -530,7 +521,6 @@ impl ExtensionHost {
         self
     }
 
-    /// Reserve names served by the embedding app itself.
     pub fn with_reserved_http_mounts(mut self, names: &[&str]) -> Self {
         self.reserved_http_mounts = Arc::new(names.iter().map(|name| (*name).into()).collect());
         self
@@ -545,8 +535,6 @@ impl ExtensionHost {
         Ok(self.manifest_dir.join(name).join(version))
     }
 
-    /// 仅由本机明确配置的可信路径调用；不把任意 HTTP 路径变为执行权限。
-    /// 安装只保存当前 Peer 的精确 selection，不自动启用。
     pub async fn install(
         &self,
         manifest_path: PathBuf,
@@ -818,7 +806,6 @@ impl ExtensionHost {
         } = &running;
         let result: Result<()> = async {
             http_ingress::check_activation(self, state, descriptor)?;
-            // schema 描述已验证的精确产物，不能依赖成功 start 才能编辑必填配置。
             if !self
                 .core
                 .participation_update_schema(
@@ -977,7 +964,6 @@ impl ExtensionHost {
         result
     }
 
-    /// 冷启动仅消费已有 enabled intent；不会在恢复过程中写回 true。
     pub async fn restore(&self) -> Result<Vec<ExtensionStatus>> {
         let mut state = self.inner.lock().await;
         let selected = self.core.participations(self.peer_id).await?;
@@ -1011,7 +997,6 @@ impl ExtensionHost {
         Ok(result)
     }
 
-    /// 可在 Peer 心跳中调用，撤销远端已移除/停用/换版本的迟到运行实例。
     pub async fn reconcile(&self) -> Result<()> {
         let mut state = self.inner.lock().await;
         self.reconcile_locked(&mut state).await
@@ -1121,7 +1106,6 @@ impl ExtensionHost {
         })
     }
 
-    /// 退出仅撤销运行实例，保留可恢复的 enabled intent 与共享业务数据。
     pub async fn shutdown(&self) {
         let mut state = self.inner.lock().await;
         for (_, running) in state.running.drain() {
@@ -1168,7 +1152,6 @@ impl ExtensionHost {
             Ok(())
         }
         .await;
-        // 即便本机磁盘或共享连接失败，也先停止已经运行的原生进程。
         if let Some(running) = state.running.remove(name) {
             running.process.stop().await;
         }
@@ -1199,7 +1182,6 @@ async fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Generate a manifest to save next to a trusted local executable.
 pub async fn local_manifest(name: String, version: &str, path: &Path) -> Result<Manifest> {
     validate_name(&name)?;
     let version =
@@ -1245,7 +1227,6 @@ async fn verify_digest(path: &Path, expected: &str) -> Result<()> {
 async fn executable_digest(path: &Path) -> Result<String> {
     let mut file = tokio::fs::File::open(path).await?;
     let mut digest = Sha256::new();
-    // Keep the chunk off the async stack as the verification future nests in installation.
     let mut buffer = vec![0u8; 64 * 1024];
     let mut total = 0u64;
     loop {

@@ -1,4 +1,3 @@
-//! Offline reading projections; authored body Blocks retain every original byte.
 use regex::Regex;
 use scraper::{Html, Node, Selector};
 pub fn clean_link(value: &str) -> String {

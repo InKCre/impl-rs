@@ -157,7 +157,6 @@ def main():
         print(json.dumps({"extension": args.extension, "executed": args.execute, "release": body,
                           "artifacts": {target: item.sha256 for target, item in artifacts.items()}}, ensure_ascii=False))
     except (KeyError, TypeError, OSError, ValueError) as error:
-        # 文件内容、上游响应及凭据无需出现在发布诊断中。
         message = str(error) if type(error) is ValueError else "无法验证本机打包产物或 Registry 发布响应"
         parser.exit(1, message + "\n")
 

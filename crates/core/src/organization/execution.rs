@@ -122,8 +122,6 @@ async fn configured_agent(core: &Core, behavior: &Behavior) -> Result<Option<i64
     Ok(Some(config.agent))
 }
 
-/// Reserve a position for every nonempty category, then fill each category in
-/// priority order. Deduplication retains the first appearance within each category.
 pub fn merge_seed_categories(max: usize, categories: &[Vec<i32>]) -> Vec<i32> {
     let normalized: Vec<Vec<i32>> = categories
         .iter()

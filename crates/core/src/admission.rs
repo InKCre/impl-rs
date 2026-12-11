@@ -3,7 +3,6 @@ use crate::{Admission, Core, Error, Result};
 pub const CONTRACT_REVISION: &str = "extension-installations-v1";
 
 impl Core {
-    /// Read-only admission checks use runtime authority, never migration credentials.
     pub async fn admission(&self) -> Result<Admission> {
         let mut transaction = self.pool().begin().await?;
         sqlx::query("SET TRANSACTION READ ONLY")

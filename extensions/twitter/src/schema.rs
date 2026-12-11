@@ -1,4 +1,3 @@
-//! Canonical sparse JSON models; generated schemas own field admission.
 use crate::{Result, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -311,7 +310,6 @@ impl Batch {
         })
     }
 }
-/// Solved models expose their declared defaults; persisted facts remain sparse.
 pub fn solved(kind: &str, value: &Value) -> Result<Value> {
     native(kind, value)?;
     if value.as_object().is_some_and(|o| o.len() == 1) {

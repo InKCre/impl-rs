@@ -2,7 +2,6 @@ use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Public errors keep driver diagnostics and input secrets out of HTTP/log text.
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("invalid input: {0}")]
@@ -15,7 +14,6 @@ pub enum Error {
     Admission(String),
     #[error("database operation failed")]
     Database(#[source] sqlx::Error),
-    /// Preserve PostgreSQL reference/CHECK provenance for explicit write adapters.
     #[error("database reference or invariant conflict")]
     DatabaseConstraint(#[source] sqlx::Error),
     #[error("this runtime cannot execute the requested capability: {0}")]

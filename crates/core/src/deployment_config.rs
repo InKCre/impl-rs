@@ -1,4 +1,3 @@
-//! Exact deployment configuration contracts and transactional mutation.
 use crate::{Core, Page};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

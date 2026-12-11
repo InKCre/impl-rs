@@ -1,4 +1,3 @@
-//! Exact persisted envelopes shared with the Python Distribution.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

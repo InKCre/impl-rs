@@ -1,5 +1,3 @@
-//! Optional fallback for a Storage handler owned by another process on the same Peer.
-
 use inkcre_extension_sdk::{HostStorageOperation, HostStorageValue, host_storage};
 
 use super::{Error, Result};

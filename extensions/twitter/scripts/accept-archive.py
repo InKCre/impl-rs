@@ -327,7 +327,6 @@ with tempfile.TemporaryDirectory(dir=root / ".runtime") as tmp:
             "UPDATE inkcre.blocks SET content=%s WHERE id=%s",
             (json.dumps(body["media"][0]), mediaid),
         )
-        # Start the renewal window after the archive checks finish.
         _, headers = request("POST", "/twitter/x-monkey/session", {}, peer=True)
         renewal_cookie = cookie_from(headers)
         time.sleep(session_lifetime_seconds / 2 + 0.25)

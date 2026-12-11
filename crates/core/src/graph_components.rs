@@ -1,4 +1,3 @@
-//! Bounded undirected seed partition with an endpoint-closed spanning proof.
 use crate::{Block, Core, Error, GraphModel, Relation, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

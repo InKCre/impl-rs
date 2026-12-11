@@ -1,4 +1,3 @@
-//! HTTP instrumentation uses route templates and status, never request paths or bodies.
 use crate::routes::AppState;
 use axum::{
     extract::{MatchedPath, Request, State},

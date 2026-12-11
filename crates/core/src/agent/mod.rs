@@ -137,7 +137,6 @@ pub enum ToolFailure {
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn definition(&self) -> FunctionTool;
-    /// Bind current capability schemas and handler state for one Thread snapshot.
     fn snapshot(&self) -> Option<Arc<dyn Tool>> {
         None
     }
@@ -314,8 +313,6 @@ impl Thread {
         state.snapshot = snapshot.clone();
         Ok(snapshot)
     }
-    /// Cancelling the future drops in-flight model and tool operations. Tool effects
-    /// may have committed; an incomplete batch is never appended to history.
     pub async fn turn(&self, input: Message) -> Result<Termination> {
         if !matches!(input, Message::User { .. }) {
             return Err(Error::InvalidInput(

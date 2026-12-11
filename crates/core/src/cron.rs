@@ -1,5 +1,3 @@
-//! 部署级 Cron 只物化当前分钟的普通 Job，不执行业务，也不补跑错过的发生。
-
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -217,7 +215,6 @@ impl Core {
             > 0)
     }
 
-    /// Explicit immediate execution is independent of enabled intent and occurrence progress.
     pub async fn cron_run_now(&self, id: i64) -> Result<Job> {
         let mut tx = self.pool().begin().await?;
         let row: Cron = sqlx::query_as(&format!(
@@ -232,7 +229,6 @@ impl Core {
         Ok(job)
     }
 
-    /// One locked occurrence; concurrent Peers either observe its progress or skip its lock.
     pub async fn cron_materialize(&self, id: i64) -> Result<Option<Job>> {
         self.operation("cron.materialize", serde_json::json!({"inkcre.cron.id":id}).as_object().expect("metadata object").clone()).run(async {
             let timezone = self.cron_config_get().await?.zone()?;
@@ -379,7 +375,6 @@ impl CronScheduler {
         self.core.cron_materialize(id).await
     }
 
-    /// Enumerate durable intent, then lock each template in its own transaction.
     pub async fn check_due(&self) -> Result<usize> {
         let mut cursor = None;
         let mut created = 0;

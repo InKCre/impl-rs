@@ -2,7 +2,6 @@ use inkcre_extension_sdk::{BinaryContent, ResolverValue};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// A Resolver result that retains binary values independently of authored JSON.
 #[derive(Clone, Debug)]
 pub enum ReadValue {
     Json(Value),
@@ -12,7 +11,6 @@ pub enum ReadValue {
 }
 
 impl ReadValue {
-    /// Preserve the JSON projection of older SDK callers, including byte arrays.
     pub fn into_json(self) -> Value {
         match self {
             Self::Json(value) => value,
@@ -27,8 +25,6 @@ impl ReadValue {
         }
     }
 
-    /// Retain the exact positions of binary values using RFC 6901 JSON Pointers.
-    /// The empty pointer is used for a top-level byte value.
     pub fn into_parts(self) -> (Value, Vec<(String, Vec<u8>)>) {
         let mut parts = Vec::new();
         let value = self.extract("", &mut parts);

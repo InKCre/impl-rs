@@ -1,5 +1,3 @@
-//! Source catalog、实例与本机执行能力。持久化准入不依赖本机 handler。
-
 use std::{
     collections::BTreeMap,
     sync::{Arc, RwLock},
@@ -268,7 +266,6 @@ impl Core {
         Ok(updated)
     }
 
-    /// 删除配置，不级联删除已采集的图、来源锚点或已提交命令。
     pub async fn source_delete(&self, id: i32) -> Result<bool> {
         Ok(sqlx::query("DELETE FROM inkcre.sources WHERE id=$1")
             .bind(id)
@@ -278,7 +275,6 @@ impl Core {
             > 0)
     }
 
-    /// 只合并调用者拥有的顶层 state key，不以启动快照替换其他参与者的新状态。
     pub async fn source_patch_state(&self, id: i32, patch: &Value) -> Result<()> {
         if !patch.is_object() {
             return Err(Error::InvalidInput(
@@ -349,7 +345,6 @@ async fn ensure_source_anchor_in(
     Ok(block)
 }
 
-/// Job 与 Cron 共用的二层接受边界；持久 catalog 是事实，本机是否能执行另行判断。
 pub(crate) async fn validate_source_job_in(
     tx: &mut Transaction<'_, Postgres>,
     job_type: &str,

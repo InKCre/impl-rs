@@ -1,5 +1,3 @@
-"""Private JSON-line transport for the explicitly selected Twikit 2.3.3 runtime."""
-
 from __future__ import annotations
 
 import asyncio
@@ -64,7 +62,6 @@ def make_client(config):
         from twikit import Client
     except (ImportError, importlib.metadata.PackageNotFoundError):
         raise RuntimeUnavailable from None
-    # No CAPTCHA solver or unlock handler is installed.
     return Client(
         language=config["api_language"] or "en-US",
         proxy=config["proxy"],

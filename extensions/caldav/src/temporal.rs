@@ -1,4 +1,3 @@
-//! Bounded RFC recurrence evaluation, separate from HTTP and graph persistence.
 use crate::{
     Error, Result,
     codec::{Component, Property},
@@ -218,7 +217,6 @@ pub fn matches(node: Node<'_, '_>, component: &Component) -> Result<bool> {
     }
     Ok(false)
 }
-/// Exclude overridden original instances from the master rule while querying each override itself.
 pub fn query_document(document: &Component) -> Component {
     let mut document = document.clone();
     let overrides: Vec<_> = document

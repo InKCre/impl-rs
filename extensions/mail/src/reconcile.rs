@@ -1,4 +1,3 @@
-//! Mail graph grammar and identity ladder. All shared writes use native transactions.
 use crate::{Result, fail, schema::*};
 use inkcre_core::{Block, Core};
 use serde_json::{Value, json};
@@ -413,7 +412,6 @@ async fn reconcile_message(
     } else {
         create(tx, EMAIL, &json!(message.root).to_string()).await?
     };
-    // A changed intrinsic identity replaces only this remote occurrence, preserving shared information.
     if let Some((edge_id, old)) = locator(tx, mailbox, epoch, message.uid).await?
         && old != email
     {

@@ -1,4 +1,3 @@
-//! The shared native graph transaction, used identically by providers and archive HTTP.
 use crate::{Result, db, invalid, merge, schema::*};
 use inkcre_core::{Block, Core};
 use serde::Serialize;

@@ -1,5 +1,3 @@
-//! Installed knowledge handlers have an independent process generation.
-
 use super::{
     CALL_TIMEOUT, Error, ExtensionHost, HostState, Participation, Result, Running, adapters,
     public_error, same_selection,

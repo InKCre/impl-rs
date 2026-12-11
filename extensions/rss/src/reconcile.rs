@@ -196,8 +196,6 @@ pub struct SnapshotCheckpoint {
     pub last_modified: Option<String>,
 }
 
-/// 短事务内串行化Source、feed身份、全部primary graph及其水位线。
-/// 网络和可重建的enrichment不在此事务内；旧快照不能覆盖并发已提交的新状态。
 pub async fn reconcile_snapshot(
     core: &Core,
     source: &Source,

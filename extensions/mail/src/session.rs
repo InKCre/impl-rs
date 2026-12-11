@@ -1,5 +1,3 @@
-//! Bounded command framing, independent of the parser's optional-extension vocabulary.
-//! imap-proto owns LIST/FETCH/MIME grammar; OBJECTID/QRESYNC remain opaque bytes here.
 use crate::{Result, fail};
 use chrono::{DateTime, FixedOffset};
 use imap_proto::{

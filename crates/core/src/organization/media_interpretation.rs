@@ -1,4 +1,3 @@
-//! Organization-owned additive media interpretation through configured Agents.
 use crate::{
     Block, Core, Error, Result,
     agent::{Runtime, Termination},

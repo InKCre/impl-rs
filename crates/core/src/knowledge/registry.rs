@@ -10,7 +10,6 @@ struct Entry<T: ?Sized> {
     handler: Arc<T>,
 }
 
-/// Per-Core exact registrations. No handler captures this Registry's owning Core.
 pub struct Registry {
     resolvers: RwLock<BTreeMap<String, Entry<dyn Resolver>>>,
     storages: RwLock<BTreeMap<String, Entry<dyn StorageHandler>>>,
@@ -98,7 +97,6 @@ impl Registry {
         self.register_storage_in_mode(owner, handler, false)
     }
 
-    /// A passive handler retains the shared type declaration while serving reads locally.
     pub(crate) fn register_passive_storage(
         &self,
         owner: Uuid,
@@ -139,7 +137,6 @@ impl Registry {
         entries.insert(descriptor.id, Entry { owner, handler });
         Ok(())
     }
-    /// Revoke only one running generation's adapters; built-ins are permanent.
     pub fn unregister_owner(&self, owner: Uuid) -> Result<()> {
         if owner.is_nil() {
             return Err(Error::InvalidInput(

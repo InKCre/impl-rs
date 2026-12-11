@@ -24,7 +24,6 @@ impl Core {
         };
         Ok(Page { items, next_cursor })
     }
-    /// Publish only exact Job types owned by this runtime or its extensions.
     pub async fn job_type_upsert(&self, job_type: &JobType) -> Result<()> {
         if job_type.id.trim().is_empty()
             || job_type.default_timeout_seconds <= 0
@@ -40,7 +39,6 @@ impl Core {
             .bind(&job_type.id).bind(&job_type.description).bind(&job_type.parameters_schema).bind(job_type.default_timeout_seconds).execute(self.pool()).await?;
         Ok(())
     }
-    /// Accept any catalogued exact type, independently of local handler availability.
     pub async fn job_submit(&self, input: JobInput) -> Result<Job> {
         let mut tx = self.pool().begin().await?;
         let job = self.job_submit_in(&mut tx, input).await?;
@@ -48,7 +46,6 @@ impl Core {
         Ok(job)
     }
 
-    /// Compose command creation with another business write in the same transaction.
     pub(crate) async fn job_submit_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -88,8 +85,6 @@ impl Core {
         Ok(job)
     }
 
-    /// Discover only exact locally registered contracts. Cursor rotation avoids
-    /// starving later Jobs behind commands eligible on a different Peer.
     pub async fn jobs_pending_for(
         &self,
         types: &[String],
@@ -175,7 +170,6 @@ impl Core {
         };
         Ok(Page { items, next_cursor })
     }
-    /// The caller must first decide it can execute this exact command.
     pub async fn job_claim(&self, id: i64) -> Result<Option<Job>> {
         Ok(sqlx::query_as(&format!("UPDATE inkcre.jobs SET status='running' WHERE id=$1 AND status='pending' RETURNING {JOB_COLUMNS}"))
             .bind(id).fetch_optional(self.pool()).await?)
@@ -210,18 +204,10 @@ impl Core {
             .await?
             .ok_or(Error::NotFound("job"))
     }
-    /// Explicit deployment-wide maintenance, never a normal worker discovery action.
-    ///
-    /// The protocol carries no execution owner, so an expired row alone cannot prove
-    /// that its handler or cancellation cleanup has stopped. Confirm potentially
-    /// affected executors have exited before calling this method. It does not cancel
-    /// handlers. Prefer closing one known Job with `job_finish` and its latest state
-    /// after verifying that Job's executor has stopped.
     pub async fn jobs_expire_overdue(&self) -> Result<u64> {
         Ok(sqlx::query("UPDATE inkcre.jobs SET status='timed_out' WHERE status='running' AND started_at+timeout_seconds*interval '1 second'<=statement_timestamp()")
             .execute(self.pool()).await?.rows_affected())
     }
-    /// Remove only a terminal/pending record; executing work must first be aborted.
     pub async fn job_delete(&self, id: i64) -> Result<bool> {
         let result = sqlx::query("DELETE FROM inkcre.jobs WHERE id=$1 AND status<>'running'")
             .bind(id)

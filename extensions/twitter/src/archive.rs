@@ -1,4 +1,3 @@
-//! Fixed x-monkey DTOs and origin policy; JWT credentials stay in the trusted Host.
 use crate::{Result, conflict, graph, invalid, schema::*};
 use chrono::{DateTime, Utc};
 use inkcre_core::Core;

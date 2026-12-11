@@ -1,6 +1,3 @@
-//! An embeddable native Peer over InKCre's admitted PostgreSQL protocol.
-//! The SDK never runs migrations or reads process environment configuration.
-
 mod admission;
 mod error;
 mod extension_store;
@@ -36,7 +33,6 @@ pub use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use std::{sync::Arc, time::Duration};
 
-/// A cloneable, bounded connection pool. Identity belongs to the embedding Peer.
 #[derive(Clone)]
 pub struct Core {
     pool: PgPool,
@@ -46,8 +42,6 @@ pub struct Core {
 }
 
 impl Core {
-    /// Connect with a deployment-admitted native login, then verify admission.
-    /// Connection errors intentionally do not expose the supplied URL.
     pub async fn connect(database_url: &str, max_connections: u32) -> Result<Self> {
         if max_connections == 0 || max_connections > 100 {
             return Err(Error::InvalidInput(
@@ -64,7 +58,6 @@ impl Core {
         Ok(core)
     }
 
-    /// Embed an existing pool. Call `admission` before serving requests.
     pub fn from_pool(pool: PgPool) -> Self {
         Self {
             pool,
@@ -74,7 +67,6 @@ impl Core {
         }
     }
 
-    /// 当前嵌入实例的知识能力；Core clones 共享注册，独立 Core 不共享运行状态。
     pub fn knowledge(&self) -> knowledge::Knowledge {
         knowledge::Knowledge::new(self.clone())
     }

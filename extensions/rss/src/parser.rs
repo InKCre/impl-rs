@@ -40,7 +40,6 @@ fn address(value: &str, base: &str) -> Option<String> {
     if value.is_empty() {
         return None;
     }
-    // 原生绝对地址保留作者字符串，避免额外URL规范化成为身份迁移。
     if Url::parse(value).is_ok() {
         return Some(value.into());
     }
@@ -88,8 +87,6 @@ fn native_id(node: Node<'_, '_>, family: Family, base: &str) -> Option<String> {
         .find(|child| child.is_element() && child.tag_name().name() == name)
     {
         let value = text(id.text())?;
-        // feedparser 的 Atom id 与 permalink GUID 按 xml:base 还原；
-        // isPermaLink=false 的 GUID 是不透明标识，不能规范化为 URL。
         return if family == Family::Atom || id.attribute("isPermaLink").unwrap_or("true") == "true"
         {
             address(&value, &base_url(id, base))
@@ -160,7 +157,6 @@ pub fn parse_snapshot(
 ) -> Result<Snapshot> {
     let xml = decode_xml(body, content_type)?;
     let xml = xml.trim_start_matches('\u{feff}');
-    // 数据已归一为UTF-8，移除旧编码声明后再交给feed-rs，防止二次解码。
     let parse_xml = if xml.starts_with("<?xml") {
         xml.split_once("?>").map_or(xml, |(_, body)| body)
     } else {

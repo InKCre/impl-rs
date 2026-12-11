@@ -76,7 +76,6 @@ fn location(value: &str) -> Result<String> {
         return Err(invalid());
     }
     Uuid::parse_str(url.host_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
-    // Decode percent escapes as UTF-8 without treating '+' as a space.
     let mut bytes = Vec::new();
     let raw = url.path().as_bytes();
     let mut index = 0;

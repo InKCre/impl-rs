@@ -10,7 +10,6 @@ use uuid::Uuid;
 const PEER_COLUMNS: &str = "id,name,application_version,labels,config,config_schema,capabilities,lease_expires_at,created_at,updated_at,COALESCE(lease_expires_at>statement_timestamp(),false) AS lease_active";
 
 impl Core {
-    /// Refresh application-owned facts while preserving Human name/config/labels.
     pub async fn peer_register(
         &self,
         id: Uuid,
