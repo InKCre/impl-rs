@@ -26,9 +26,9 @@ def main():
             raise RuntimeError('requires a dedicated development database')
         journey.env.pop('INKCRE_NO_WORKER', None)
         marker = 'lexical-' + str(uuid.uuid4())
-        def submit(rebuild=False):
+        def submit(rebuild=False, options=None):
             command = 'rebuild' if rebuild else 'maintain'
-            job = journey.request('POST', '/api/v1/jobs', {'type': f'core.feature_retrieval.lexical.{command}.v1', 'parameters': {'options': {'max_records': 1000}}}, expected=201)
+            job = journey.request('POST', '/api/v1/jobs', {'type': f'core.feature_retrieval.lexical.{command}.v1', 'parameters': {} if options is None else {'options': options}}, expected=201)
             journey.jobs.append(job['id'])
             deadline = time.monotonic() + 40
             while time.monotonic() < deadline:
@@ -36,7 +36,7 @@ def main():
                 if saved['status'] not in ('pending', 'running'):
                     if saved['status'] != 'finished' or saved['state']['indexed'] < 1:
                         raise RuntimeError('lexical worker failed to persist projection report')
-                    return
+                    return saved['state']
                 time.sleep(0.1)
             raise RuntimeError('lexical worker acceptance deadline exceeded')
         try:
@@ -56,10 +56,20 @@ def main():
             journey.request('PATCH', f"/api/v1/blocks/{block['id']}", {'content': marker + ' changed'})
             if any(m['block']['id'] == block['id'] for m in matches(request)):
                 raise RuntimeError('stale projection remained searchable')
-            submit(True)
+            later = journey.request('POST', '/api/v1/blocks', {'resolver': 'core.text.v1', 'content': marker + ' second'}, expected=201)
+            journey.blocks.append(later['id'])
+            page = submit(True, {'max_records': 1})
+            if page.get('next_after_block') != block['id'] or not page.get('rebuild_cutoff'):
+                raise RuntimeError('rebuild lost its continuation')
+            after = journey.request('POST', '/api/v1/blocks', {'resolver': 'core.text.v1', 'content': marker + ' after'}, expected=201)
+            journey.blocks.append(after['id'])
+            last = submit(True, {'after_block': page['next_after_block'], 'rebuild_cutoff': page['rebuild_cutoff']})
+            ids = {m['block']['id'] for m in matches(request)}
+            if last.get('next_after_block') is not None or later['id'] not in ids or after['id'] in ids:
+                raise RuntimeError('rebuild did not respect the original cutoff')
             if not any(m['block']['id'] == block['id'] for m in matches(request)):
                 raise RuntimeError('rebuild did not recover projection')
-            print(json.dumps({'ok': True, 'observations': ['HTTP参数准入', '真实维护与重建worker', '字面LIKE与过滤', '过期projection排除及恢复']}, ensure_ascii=False))
+            print(json.dumps({'ok': True, 'observations': ['HTTP参数准入', '缺省维护、重建续页与原截止时间', '字面LIKE与过滤', '过期projection排除及恢复']}, ensure_ascii=False))
         finally:
             try:
                 for id_ in journey.jobs:

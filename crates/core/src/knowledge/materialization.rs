@@ -129,10 +129,20 @@ pub async fn materialize_text_child(
     role: &str,
     text: &str,
 ) -> Result<i32> {
+    write_text_child(core, block, None, role, text).await
+}
+
+pub(super) async fn write_text_child(
+    core: &Core,
+    block: i32,
+    version: Option<chrono::DateTime<chrono::Utc>>,
+    role: &str,
+    text: &str,
+) -> Result<i32> {
     let mut transaction = core.graph_transaction().await?;
     let parent: Option<i32> =
-        sqlx::query_scalar("SELECT id FROM inkcre.blocks WHERE id=$1 FOR UPDATE")
-            .bind(block)
+        sqlx::query_scalar("SELECT id FROM inkcre.blocks WHERE id=$1 AND ($2::timestamptz IS NULL OR updated_at=$2) FOR UPDATE")
+            .bind(block).bind(version)
             .fetch_optional(transaction.connection())
             .await?;
     if parent.is_none() {
@@ -196,6 +206,23 @@ pub async fn try_materialize_model_text(
     instruction: &str,
     media: ContentPart,
 ) {
+    match core.block_get(block).await {
+        Ok(Some(snapshot)) => {
+            materialize_snapshot(core, &snapshot, role, model, instruction, media).await
+        }
+        _ => tracing::warn!(block, role, model, "Media Block unavailable"),
+    }
+}
+
+pub(super) async fn materialize_snapshot(
+    core: &Core,
+    snapshot: &crate::Block,
+    role: &str,
+    model: i64,
+    instruction: &str,
+    media: ContentPart,
+) {
+    let block = snapshot.id;
     let effect = async {
         if related_child(core, block, role).await?.is_some() {
             return Ok(());
@@ -204,7 +231,7 @@ pub async fn try_materialize_model_text(
             .await
             .map_err(|_| Error::Unavailable("faithful media text model"))?;
         if let Some(text) = text {
-            materialize_text_child(core, block, role, &text).await?;
+            write_text_child(core, block, snapshot.updated_at, role, &text).await?;
         }
         Ok::<_, Error>(())
     }

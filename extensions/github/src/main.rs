@@ -107,7 +107,7 @@ impl Extension for Github {
                 .await
                 .map_err(|_| fail("Database admission failed"))?,
         );
-        Ok(json!({"started":true}))
+        Ok(json!({"started":true,"isolated_resolver_v1":true}))
     }
     async fn stop(&mut self) -> Result<()> {
         if let Some(core) = self.core.take() {

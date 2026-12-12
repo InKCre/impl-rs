@@ -75,6 +75,8 @@ impl Core {
             ("sources_types", "collect_config_schema"),
             ("crons", "last_scheduled_for"),
             ("block_lexical_records", "search_vector"),
+            ("block_lexical_records", "projected_block_updated_at"),
+            ("block_lexical_records", "shallow_projection_at"),
             ("ai_models", "capabilities"),
             ("ai_providers", "config"),
             ("embedding_profiles", "dimensions"),
