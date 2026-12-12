@@ -2,6 +2,20 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+python3 - <<'PYEND'
+import tomllib
+from pathlib import Path
+
+for lock in ("Cargo.lock", "vendor/ext-reg/runtimes/core-rs/Cargo.lock"):
+    for package in tomllib.loads(Path(lock).read_text())["package"]:
+        if package["name"] == "inkcre-core":
+            direct = {dep.split()[0] for dep in package["dependencies"]}
+            if host := direct & {"axum", "clap", "dotenvy", "inkcre-app"}:
+                raise SystemExit(f"Core depends on host libraries: {sorted(host)}")
+        if package["name"].lower() == "litellm":
+            raise SystemExit(f"{lock} includes prohibited dependency {package['name']}")
+PYEND
+
 cargo fmt --all -- --check
 cargo check --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
