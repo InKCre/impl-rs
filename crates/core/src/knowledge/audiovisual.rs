@@ -199,10 +199,10 @@ impl AvResolver {
         metadata: &Value,
     ) -> Result<()> {
         use super::materialization::{
-            audio_config, materialize_text_child, try_materialize_model_text, video_config,
+            audio_config, materialize_snapshot, video_config, write_text_child,
         };
         let core = context.knowledge.core();
-        let block = context.block.id;
+        let block = &context.block;
         let media_type = metadata["detected_media_type"]
             .as_str()
             .map(str::to_owned)
@@ -218,7 +218,7 @@ impl AvResolver {
                     mime_type,
                     transfer_url: context.transfer_url().await?,
                 });
-                try_materialize_model_text(core, block, "transcript", config.transcript_model,
+                materialize_snapshot(core, block, "transcript", config.transcript_model,
                     "Transcribe only speech and authored spoken language in the audio. Return plain text with no summary or explanation.", media).await;
             }
         } else {
@@ -231,7 +231,7 @@ impl AvResolver {
                     .filter_map(Value::as_str)
                     .collect::<Vec<_>>()
                     .join("\n\n");
-                materialize_text_child(core, block, "subtitle", &text).await?;
+                write_text_child(core, block.id, block.updated_at, "subtitle", &text).await?;
             }
             if let (Some(config), Some(mime_type)) = (video_config(core).await?, media_type) {
                 let media = ContentPart::Video(Media {
@@ -239,9 +239,9 @@ impl AvResolver {
                     mime_type,
                     transfer_url: context.transfer_url().await?,
                 });
-                try_materialize_model_text(core, block, "transcript", config.transcript_model,
+                materialize_snapshot(core, block, "transcript", config.transcript_model,
                     "Transcribe only speech and authored spoken language in the video. Return plain text with no summary or visual description.", media.clone()).await;
-                try_materialize_model_text(core, block, "text", config.text_model,
+                materialize_snapshot(core, block, "text", config.text_model,
                     "Transcribe only written text visibly present in the video. Return plain text with no summary or scene description.", media).await;
             }
         }

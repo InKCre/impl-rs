@@ -232,8 +232,8 @@ impl Resolver for MediaResolver {
                                 .map(|format| format!("image/{format}"))
                         });
                     if let Some(mime_type) = mime {
-                        super::materialization::try_materialize_model_text(
-                            core, context.block.id, "text", config.text_model,
+                        super::materialization::materialize_snapshot(
+                            core, &context.block, "text", config.text_model,
                             "Transcribe only written text visibly present in the image. Return plain text with no explanation; return no content when none exists.",
                             crate::ai::ContentPart::Image(crate::ai::Media {
                                 data: bytes, mime_type,
