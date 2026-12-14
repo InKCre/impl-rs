@@ -104,10 +104,8 @@ fn capability(id: &str) -> ResolverCapability {
             kind: ContentKind::Json,
             schema: Some(schema),
         },
-        relations: RelationSelection {
-            include_in: false,
-            include_out: true,
-        },
+        // Graph reads load their own consistent snapshot. Local projections need no edges.
+        relations: RelationSelection::default(),
         read_methods: vec![],
         draft: None,
     }
