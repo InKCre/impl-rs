@@ -6,7 +6,6 @@ members = [
     "examples/note-extension",
     "extensions/bilibili",
     "extensions/caldav",
-    "extensions/capture",
     "extensions/github",
     "extensions/learn-english",
     "extensions/local-files",
