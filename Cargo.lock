@@ -1821,6 +1821,7 @@ dependencies = [
  "inkcre-extension-sdk",
  "serde",
  "serde_json",
+ "sqlx",
  "tokio",
  "url",
  "uuid",
