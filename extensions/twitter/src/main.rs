@@ -103,8 +103,10 @@ impl Extension for Twitter {
     }
     async fn start(&mut self, context: StartContext) -> Result<Value> {
         self.connect(&context.peer_id).await?;
-        setup::reconcile(self.core()?).await?;
-        Ok(json!({"started":true}))
+        if std::env::var_os("INKCRE_RESOLVER_ONLY").is_none() {
+            setup::reconcile(self.core()?).await?;
+        }
+        Ok(json!({"started":true,"isolated_resolver_v1":true}))
     }
     async fn start_knowledge(
         &mut self,

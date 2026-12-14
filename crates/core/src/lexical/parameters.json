@@ -3,6 +3,13 @@
     "LexicalMaintenanceOptions": {
       "additionalProperties": false,
       "properties": {
+        "after_block": {
+          "default": 0,
+          "minimum": 0,
+          "maximum": 2147483647,
+          "title": "After Block",
+          "type": "integer"
+        },
         "diagnostic_limit": {
           "default": 20,
           "minimum": 0,
@@ -14,6 +21,19 @@
           "minimum": 1,
           "title": "Max Records",
           "type": "integer"
+        },
+        "rebuild_cutoff": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rebuild Cutoff"
         },
         "scan_page_size": {
           "default": 100,

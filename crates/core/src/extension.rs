@@ -37,6 +37,7 @@ use crate::{
 mod adapters;
 mod http_ingress;
 mod passive;
+mod reader;
 mod registry;
 mod storage_host;
 pub use http_ingress::*;
@@ -125,6 +126,7 @@ struct Running {
 struct Process {
     control: Arc<ProcessControl>,
     io: Mutex<ProtocolIo>,
+    reader: Mutex<Option<Arc<Process>>>,
     core: Core,
     storage_wire: AtomicBool,
     resolver_wire: AtomicBool,
@@ -222,6 +224,7 @@ impl Process {
         database_url: Option<&str>,
         core: Core,
         twitter_twikit_runtime: Option<&Path>,
+        resolver_only: bool,
     ) -> Result<Self> {
         let mut command = Command::new(executable);
         command
@@ -236,6 +239,9 @@ impl Process {
         }
         if let Some(path) = twitter_twikit_runtime {
             command.env("INKCRE_TWITTER_TWIKIT_RUNTIME", path);
+        }
+        if resolver_only {
+            command.env("INKCRE_RESOLVER_ONLY", "1");
         }
         let mut child = command
             .stdin(Stdio::piped())
@@ -261,6 +267,7 @@ impl Process {
                 stop_signal: watch::channel(false).0,
                 restartable: AtomicBool::new(false),
             }),
+            reader: Mutex::new(None),
             io: Mutex::new(ProtocolIo {
                 input,
                 output,
@@ -461,6 +468,15 @@ impl Process {
     }
 
     async fn stop(&self) {
+        self.control.stop_signal.send_replace(true);
+        self.control.accepting.store(false, Ordering::Release);
+        if let Some(reader) = self.reader.lock().await.take() {
+            reader.stop_process().await;
+        }
+        self.stop_process().await;
+    }
+
+    async fn stop_process(&self) {
         self.control.stop_signal.send_replace(true);
         self.control.accepting.store(false, Ordering::Release);
         let publication = self
@@ -685,6 +701,7 @@ impl ExtensionHost {
         name: &str,
         version: &str,
         twitter_twikit_runtime: Option<&Path>,
+        resolver_only: bool,
     ) -> Result<Running> {
         let manifest = self.read_installed(name, version).await?;
         let directory = self.installed_dir(name, version)?;
@@ -697,6 +714,7 @@ impl ExtensionHost {
                 self.database_url.as_deref(),
                 self.core.clone(),
                 twitter_twikit_runtime,
+                resolver_only,
             )
             .await?,
         );
@@ -798,7 +816,9 @@ impl ExtensionHost {
         } else {
             None
         };
-        let running = self.open_exact(name, &selected.version, twikit).await?;
+        let running = self
+            .open_exact(name, &selected.version, twikit, false)
+            .await?;
         let Running {
             manifest,
             descriptor,
@@ -830,8 +850,8 @@ impl ExtensionHost {
                 config: shared.config,
                 state: shared.state,
             };
-            process
-                .call("start", serde_json::to_value(context)?, Some(CALL_TIMEOUT))
+            let response = process
+                .call("start", serde_json::to_value(&context)?, Some(CALL_TIMEOUT))
                 .await?;
             let current = self
                 .core
@@ -847,7 +867,11 @@ impl ExtensionHost {
                 descriptor.sdk_version >= Version::new(0, 1, 4),
                 Ordering::Release,
             );
-            adapters::publish(self, manifest, descriptor, process, false).await?;
+            let reader = (response["isolated_resolver_v1"] == true
+                && !descriptor.capabilities.sources.is_empty()
+                && !descriptor.capabilities.resolvers.is_empty())
+            .then(|| Arc::new(reader::Reader::new(self, manifest, descriptor, context)));
+            adapters::publish(self, manifest, descriptor, process, false, reader).await?;
             let current = self
                 .core
                 .participation_get(name, self.peer_id)

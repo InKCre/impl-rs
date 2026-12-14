@@ -189,7 +189,7 @@ impl Extension for Rss {
                 .await
                 .map_err(|error| RpcError::from(Error::from(error)))?,
         );
-        Ok(json!({"started":true}))
+        Ok(json!({"started":true,"isolated_resolver_v1":true}))
     }
     async fn http_request(
         &mut self,

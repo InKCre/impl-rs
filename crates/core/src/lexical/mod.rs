@@ -96,8 +96,32 @@ pub struct Diagnostic {
 #[serde(deny_unknown_fields)]
 struct Parameters {
     #[serde(default)]
-    options: MaintenanceOptions,
+    options: JobOptions,
 }
+// Keep the resumable Job contract separate from public SDK struct literals.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct JobOptions {
+    after_block: i32,
+    rebuild_cutoff: Option<DateTime<Utc>>,
+    #[serde(flatten)]
+    limits: MaintenanceOptions,
+}
+#[derive(Serialize)]
+struct JobReport {
+    #[serde(flatten)]
+    report: MaintenanceReport,
+    deferred: usize,
+    next_after_block: Option<i32>,
+    rebuild_cutoff: Option<DateTime<Utc>>,
+}
+#[derive(FromRow)]
+struct Candidate {
+    #[sqlx(flatten)]
+    block: Block,
+    shallow: bool,
+}
+
 #[derive(FromRow)]
 struct Ranked {
     id: i32,
@@ -183,29 +207,39 @@ impl Core {
         options: MaintenanceOptions,
         rebuild: bool,
     ) -> Result<MaintenanceReport> {
+        let page = JobOptions {
+            limits: options,
+            ..Default::default()
+        };
+        Ok(self.lexical_page(page, rebuild).await?.report)
+    }
+    async fn lexical_page(&self, page: JobOptions, rebuild: bool) -> Result<JobReport> {
+        let options = page.limits;
         if options.max_records == 0 || options.scan_page_size == 0 {
             return Err(Error::InvalidInput(
                 "maintenance budgets must be positive".into(),
             ));
         }
-        let cutoff: Option<DateTime<Utc>> = if rebuild {
-            Some(
+        let cutoff = match (rebuild, page.rebuild_cutoff) {
+            (false, _) => None,
+            (true, Some(cutoff)) => Some(cutoff),
+            (true, None) => Some(
                 sqlx::query_scalar("SELECT CURRENT_TIMESTAMP")
                     .fetch_one(self.pool())
                     .await?,
-            )
-        } else {
-            None
+            ),
         };
         let mut report = MaintenanceReport::default();
-        let mut cursor = 0;
+        let mut deferred = 0;
+        let mut cursor = page.after_block;
         let mut processed = 0;
+        let mut pending = Vec::new();
         while processed < options.max_records {
             let size = options
                 .scan_page_size
                 .min(options.max_records - processed)
                 .min(i64::MAX as usize) as i64;
-            let blocks: Vec<Block> = sqlx::query_as(include_str!("candidates.sql"))
+            let blocks: Vec<Candidate> = sqlx::query_as(include_str!("candidates.sql"))
                 .bind(cursor)
                 .bind(cutoff)
                 .bind(size)
@@ -213,76 +247,157 @@ impl Core {
                 .await?;
             let exhausted = blocks.len() < (size as usize);
             let mut projections = Vec::new();
-            for block in blocks {
+            for Candidate { block, shallow } in blocks {
                 cursor = block.id;
                 processed += 1;
+                let id = block.id;
+                let version = block.updated_at;
+                if shallow {
+                    if matches!(block.resolver.as_str(), "core.audio.v1" | "core.video.v1")
+                        && !crate::knowledge::MediaTools::is_configured(self)
+                    {
+                        record(&mut report, &options, id, true, "media_tools_unavailable");
+                        continue;
+                    }
+                    pending.push((id, version));
+                    continue;
+                }
+                let media = matches!(
+                    block.resolver.as_str(),
+                    "core.image.v1" | "core.audio.v1" | "core.video.v1"
+                );
                 let projected = async {
-                    let knowledge = self.knowledge();
-                    let label = knowledge.label(block.id, false).await?;
-                    let text = knowledge
-                        .text(
-                            block.id,
-                            TextOptions {
-                                refresh: false,
-                                materialize_missing: true,
-                                context: TextProjectionContext::Lexical,
-                            },
-                        )
+                    let reader = self.knowledge().from_block(block);
+                    let label = reader.get_label(false).await?;
+                    let text = reader
+                        .get_text(TextOptions {
+                            refresh: false,
+                            materialize_missing: !media,
+                            context: TextProjectionContext::Lexical,
+                        })
                         .await?;
                     Ok::<_, crate::knowledge::Error>((label, text))
                 }
                 .await;
                 match projected {
                     Ok((label, text)) if !label.trim().is_empty() => projections.push((
-                        block.id,
+                        id,
+                        version,
+                        media,
                         label.trim().to_owned(),
                         text.and_then(|v| {
                             let v = v.trim().to_owned();
                             (!v.is_empty()).then_some(v)
                         }),
                     )),
-                    Ok(_) => record(&mut report, &options, block.id, true, "empty_label"),
+                    Ok(_) => record(&mut report, &options, id, true, "empty_label"),
                     Err(crate::knowledge::Error::UnknownResolver(_)) => {
-                        record(&mut report, &options, block.id, true, "unknown_resolver")
+                        record(&mut report, &options, id, true, "unknown_resolver")
                     }
-                    Err(crate::knowledge::Error::Unsupported(_)) => record(
-                        &mut report,
-                        &options,
-                        block.id,
-                        true,
-                        "unsupported_lexical_text",
-                    ),
-                    Err(_) => record(&mut report, &options, block.id, false, "projection_failed"),
+                    Err(crate::knowledge::Error::Unsupported(_)) => {
+                        record(&mut report, &options, id, true, "unsupported_lexical_text")
+                    }
+                    Err(_) => record(&mut report, &options, id, false, "projection_failed"),
                 }
             }
             if !projections.is_empty() {
                 let write = async {
                     let mut tx = self.pool().begin().await?;
-                    for (id, label, text) in &projections {
-                        sqlx::query(include_str!("upsert.sql"))
+                    let mut indexed = 0;
+                    for (id, version, media, label, text) in &projections {
+                        indexed += sqlx::query(include_str!("upsert.sql"))
                             .bind(id)
                             .bind(label)
                             .bind(text)
+                            .bind(version)
+                            .bind(media)
+                            .bind(cutoff)
                             .execute(&mut *tx)
-                            .await?;
+                            .await?
+                            .rows_affected() as usize;
                     }
-                    tx.commit().await
+                    tx.commit().await?;
+                    Ok::<_, sqlx::Error>(indexed)
                 }
                 .await;
                 match write {
-                    Ok(()) => report.indexed += projections.len(),
+                    Ok(count) => {
+                        report.indexed += count;
+                        deferred += projections.len() - count;
+                        pending.extend(
+                            projections
+                                .into_iter()
+                                .filter_map(|(id, version, media, ..)| {
+                                    media.then_some((id, version))
+                                }),
+                        );
+                    }
                     Err(_) => {
-                        for (id, _, _) in projections {
+                        for (id, ..) in projections {
                             record(&mut report, &options, id, false, "projection_write_failed");
                         }
                     }
                 }
             }
-            if exhausted {
-                break;
+            if exhausted || processed == options.max_records {
+                let had_pending = !pending.is_empty();
+                // No model call can delay the commit of another page in this batch.
+                for (id, version) in pending.drain(..) {
+                    let Some(block) = self
+                        .block_get(id)
+                        .await?
+                        .filter(|b| b.updated_at == version)
+                    else {
+                        continue;
+                    };
+                    // A different Peer may own the only reader for this storage.
+                    let reader = self.knowledge().from_block(block);
+                    if reader.actual_content(false).await.is_err() {
+                        record(&mut report, &options, id, true, "media_source_unavailable");
+                        continue;
+                    }
+                    let claimed = sqlx::query(include_str!("claim.sql"))
+                        .bind(id)
+                        .bind(version)
+                        .execute(self.pool())
+                        .await?
+                        .rows_affected();
+                    if claimed != 0
+                        && reader
+                            .get_text(TextOptions {
+                                refresh: false,
+                                materialize_missing: true,
+                                context: TextProjectionContext::Lexical,
+                            })
+                            .await
+                            .is_err()
+                    {
+                        record(&mut report, &options, id, false, "materialization_failed");
+                    }
+                }
+                if exhausted && (!had_pending || rebuild) {
+                    break;
+                }
             }
         }
-        Ok(report)
+        // Materialization may have created children after the last candidate scan.
+        let next_after_block = if processed == options.max_records {
+            sqlx::query(include_str!("candidates.sql"))
+                .bind(cursor)
+                .bind(cutoff)
+                .bind(1_i64)
+                .fetch_optional(self.pool())
+                .await?
+                .map(|_| cursor)
+        } else {
+            None
+        };
+        Ok(JobReport {
+            report,
+            deferred,
+            next_after_block,
+            rebuild_cutoff: cutoff,
+        })
     }
 }
 fn record(
@@ -338,6 +453,19 @@ fn excerpt(source: &str, query: &str) -> String {
 struct MaintenanceHandler {
     rebuild: bool,
 }
+impl MaintenanceHandler {
+    fn options(&self, job: &Job) -> Result<JobOptions> {
+        let params: Parameters = serde_json::from_value(job.parameters.clone())
+            .map_err(|_| Error::InvalidInput("invalid lexical maintenance parameters".into()))?;
+        let options = params.options;
+        if self.rebuild && options.after_block != 0 && options.rebuild_cutoff.is_none() {
+            return Err(Error::InvalidInput(
+                "a rebuild continuation requires its original cutoff".into(),
+            ));
+        }
+        Ok(options)
+    }
+}
 pub fn job_handlers() -> Vec<Arc<dyn JobHandler>> {
     vec![
         Arc::new(MaintenanceHandler { rebuild: false }),
@@ -365,15 +493,13 @@ impl JobHandler for MaintenanceHandler {
                 .expect("static lexical contract schema"),
         }
     }
-    async fn can_handle(&self, core: &Core, _job: &Job) -> Result<bool> {
-        Ok(!core.knowledge().registry().resolvers()?.is_empty())
+    async fn can_handle(&self, core: &Core, job: &Job) -> Result<bool> {
+        Ok(self.options(job).is_ok() && !core.knowledge().registry().resolvers()?.is_empty())
     }
     async fn handle(&self, context: JobContext, job: Job) -> Result<()> {
-        let params: Parameters = serde_json::from_value(job.parameters)
-            .map_err(|_| Error::InvalidInput("invalid lexical maintenance parameters".into()))?;
         let report = context
             .core()
-            .lexical_maintain(params.options, self.rebuild)
+            .lexical_page(self.options(&job)?, self.rebuild)
             .await?;
         context
             .set_state(
