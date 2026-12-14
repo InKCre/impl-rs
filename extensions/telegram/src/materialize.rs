@@ -8,12 +8,12 @@ fn fail(message: &str) -> inkcre_extension_sdk::RpcError {
 }
 
 const BLOCK_COLUMNS: &str = "id,storage,resolver,content,created_at,updated_at";
-async fn content(tx: &mut Transaction<'_, Postgres>, id: i32) -> Result<Option<Block>> {
+pub(super) async fn content(tx: &mut sqlx::PgConnection, id: i32) -> Result<Option<Block>> {
     let children: Vec<Option<i32>> = sqlx::query_scalar(
         "SELECT to_ FROM inkcre.relations WHERE from_=$1 AND content='content' ORDER BY id",
     )
     .bind(id)
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
     if children.len() > 1 {
@@ -27,7 +27,7 @@ async fn content(tx: &mut Transaction<'_, Postgres>, id: i32) -> Result<Option<B
         "SELECT {BLOCK_COLUMNS} FROM inkcre.blocks WHERE id=$1"
     ))
     .bind(child)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db)?
     .ok_or_else(|| fail("Telegram attachment content child missing"))?;
