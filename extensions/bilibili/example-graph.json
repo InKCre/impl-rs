@@ -12,11 +12,6 @@
       "content": "{\"id\":\"456\",\"title\":\"学习收藏\",\"description\":\"示例简介\"}"
     },
     {
-      "id": -3,
-      "resolver": "extensions.bilibili.membership.v1",
-      "content": "{\"availability\":\"available\",\"observed_at\":\"2026-11-21T00:00:00Z\"}"
-    },
-    {
       "id": -4,
       "resolver": "extensions.bilibili.video.v1",
       "content": "{\"aid\":\"789\",\"bvid\":\"BV1234567890\",\"title\":\"示例视频\",\"description\":\"视频简介\"}"
@@ -30,13 +25,8 @@
     },
     {
       "from_": -2,
-      "to_": -3,
-      "content": "contains"
-    },
-    {
-      "from_": -3,
       "to_": -4,
-      "content": "item"
+      "content": "{\"schema\":\"extensions.bilibili.favorite.v1\",\"availability\":\"available\",\"page_number\":1,\"position_in_page\":0,\"favored_at\":\"2026-11-20T00:00:00Z\",\"observed_at\":\"2026-11-21T00:00:00Z\"}"
     },
     {
       "from_": -4,
