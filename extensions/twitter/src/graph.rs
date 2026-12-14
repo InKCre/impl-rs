@@ -20,9 +20,6 @@ fn id(value: &Value) -> Result<&str> {
 }
 fn references(post: &Value) -> Vec<(String, Identity, Option<usize>)> {
     let mut result = Vec::new();
-    if let Some(author) = post["authorId"].as_str() {
-        result.push(("author".into(), identity("users", author), None))
-    }
     let mut media = Vec::new();
     if let Some(ids) = post["mediaIds"].as_array() {
         media.extend(ids.iter().filter_map(Value::as_str));
@@ -57,7 +54,7 @@ fn reference(kind: &str, index: Option<usize>) -> String {
     }
     value.to_string()
 }
-fn managed(raw: &str) -> bool {
+fn managed(raw: &str, author_only: bool) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(raw) else {
         return false;
     };
@@ -66,6 +63,9 @@ fn managed(raw: &str) -> bool {
     };
     if value["schema"] != REFERENCE {
         return false;
+    }
+    if author_only {
+        return object.len() == 2 && value["type"] == "author";
     }
     if value["type"] == "media" {
         object.len() == 3 && value["position"].as_u64().is_some()
@@ -167,6 +167,7 @@ pub async fn persist(
     connection: &mut PgConnection,
     batch: &Batch,
     supplement: bool,
+    bookmark_user_id: Option<&str>,
 ) -> Result<WriteResult> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('extensions.twitter.reconcile',0))")
         .execute(&mut *connection)
@@ -174,6 +175,9 @@ pub async fn persist(
         .map_err(db)?;
     let mut incoming = BTreeMap::<Identity, Value>::new();
     for kind in KINDS {
+        if kind == "users" && !batch.profiles_only() {
+            continue;
+        }
         for value in batch.items(kind) {
             let key = identity(kind, id(value)?);
             let merged = merge::record(incoming.get(&key).unwrap_or(&json!({})), value);
@@ -186,7 +190,17 @@ pub async fn persist(
             identities.extend(references(post).into_iter().map(|(_, target, _)| target));
         }
     }
-    let mut blocks = roots(connection, &identities, true).await?;
+    if let Some(uid) = bookmark_user_id {
+        identities.insert(identity("users", uid));
+    }
+    // An author is a lookup only. Missing authors never become placeholders.
+    let mut lookups = identities.clone();
+    for post in &batch.posts {
+        if let Some(uid) = post["authorId"].as_str() {
+            lookups.insert(identity("users", uid));
+        }
+    }
+    let mut blocks = roots(connection, &lookups, true).await?;
     let mut records = BTreeMap::new();
     let mut result = WriteResult::default();
     let mut new_records = Vec::new();
@@ -256,8 +270,36 @@ pub async fn persist(
         }
         let root = blocks[key].id;
         post_ids.push(root);
+        if let Some(uid) = records[key]["authorId"].as_str()
+            && let Some(author) = blocks.get(&identity("users", uid))
+        {
+            desired.insert((root, author.id, reference("author", None)));
+        }
         for (kind, target, index) in references(&records[key]) {
             desired.insert((root, blocks[&target].id, reference(&kind, index)));
+        }
+    }
+    // A standalone profile write can follow the posts it belongs to.
+    // For those posts, leave every other reference untouched.
+    if batch.profiles_only() && !batch.users.is_empty() {
+        let uids: Vec<_> = batch.users.iter().map(id).collect::<Result<_>>()?;
+        let posts: Vec<(i32, String)> = sqlx::query_as(
+            "SELECT id,content::jsonb->>'authorId' FROM inkcre.blocks
+             WHERE resolver=$1 AND storage IS NULL
+             AND CASE WHEN pg_input_is_valid(content,'jsonb') THEN content::jsonb->>'authorId' END=ANY($2)",
+        )
+        .bind(POST)
+        .bind(uids)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(db)?;
+        for (root, uid) in posts {
+            post_ids.push(root);
+            desired.insert((
+                root,
+                blocks[&identity("users", &uid)].id,
+                reference("author", None),
+            ));
         }
     }
     if !post_ids.is_empty() {
@@ -270,7 +312,7 @@ pub async fn persist(
         .map_err(db)?;
         let mut stale = Vec::new();
         for (edge, from, to, content) in edges {
-            if !managed(&content) {
+            if !managed(&content, batch.profiles_only()) {
                 continue;
             }
             let keep = if let (Some(from), Some(to)) = (from, to) {
@@ -307,7 +349,7 @@ pub async fn persist(
 }
 pub async fn write(core: &Core, batch: &Batch, supplement: bool) -> Result<WriteResult> {
     let mut tx = core.pool().begin().await.map_err(db)?;
-    let result = persist(&mut tx, batch, supplement).await?;
+    let result = persist(&mut tx, batch, supplement, None).await?;
     tx.commit().await.map_err(db)?;
     Ok(result)
 }

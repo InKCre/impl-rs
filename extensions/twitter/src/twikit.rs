@@ -216,6 +216,7 @@ impl Twikit {
             return Err(conflict("Twikit authenticated account changed"));
         }
         *identity = Some(account);
+        let bookmark_user_id = raw.user_id.clone();
         let primary = raw.primary.clone();
         let next = raw.next.clone().filter(|s| !s.is_empty());
         let batch = convert(raw)?;
@@ -230,6 +231,7 @@ impl Twikit {
         )
         .await?;
         Ok(Page {
+            bookmark_user_id,
             batch,
             primary,
             next,
@@ -394,7 +396,6 @@ fn convert(capture: Capture) -> Result<Batch> {
     let mut collection = Collection {
         raw,
         posts: Vec::new(),
-        users: Vec::new(),
         media: Vec::new(),
         seen: HashSet::new(),
         observed: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -402,14 +403,11 @@ fn convert(capture: Capture) -> Result<Batch> {
     for id in capture.primary {
         collection.collect(&id, 0)?;
     }
-    Batch::parse(
-        json!({"users":collection.users,"posts":collection.posts,"media":collection.media}),
-    )
+    Batch::parse(json!({"posts":collection.posts,"media":collection.media}))
 }
 struct Collection {
     raw: BTreeMap<String, Value>,
     posts: Vec<Value>,
-    users: Vec<Value>,
     media: Vec<Value>,
     seen: HashSet<String>,
     observed: String,
@@ -446,10 +444,6 @@ impl Collection {
         let mut post = json!({"id":id,"authorId":user["id"],"createdAt":timestamp});
         let index = self.posts.len();
         self.posts.push(post.clone());
-        upsert(
-            &mut self.users,
-            json!({"id":user["id"],"handle":user["screen_name"],"name":user["name"]}),
-        );
         if let Some(repost) = raw["retweeted_id"].as_str() {
             post["repostOf"] = json!(repost);
             self.posts[index] = post;
@@ -535,5 +529,35 @@ impl Collection {
         }
         self.posts[index] = post;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn providers_capture_post_and_context_without_author_profiles() {
+        let at = "2026-01-01T00:00:00Z";
+        let twikit = convert(Capture {
+            user_id: "7".into(),
+            user_handle: "reader".into(),
+            primary: vec!["31".into()],
+            next: None,
+            tweets: vec![
+                json!({"id":"31","created_at":at,"user":{"id":"17"},"full_text":"hello","quote_id":"32"}),
+                json!({"id":"32","created_at":at,"user":{"id":"18","name":"Profile","screen_name":"profile"},"full_text":"context"}),
+            ],
+        }).unwrap();
+        let official = crate::official::convert(
+            &[json!({"id":"31","created_at":at,"author_id":"17","text":"hello","referenced_tweets":[{"id":"32","type":"quoted"}]})],
+            &json!({"tweets":[{"id":"32","created_at":at,"author_id":"18","text":"context"}],"users":[{"id":"17","description":"biography"}]}),
+        ).unwrap();
+        assert_eq!(twikit.posts, official.posts);
+        for batch in [twikit, official] {
+            assert!(batch.users.is_empty());
+            assert_eq!(batch.posts[0]["authorId"], "17");
+            assert_eq!(batch.posts[1]["authorId"], "18");
+        }
     }
 }

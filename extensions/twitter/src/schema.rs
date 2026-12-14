@@ -247,6 +247,9 @@ impl Batch {
             _ => &self.media,
         }
     }
+    pub fn profiles_only(&self) -> bool {
+        self.posts.is_empty() && self.media.is_empty()
+    }
     pub fn selected(&self, primary: &[String]) -> Result<Self> {
         let posts: BTreeMap<_, _> = self
             .posts
@@ -278,10 +281,6 @@ impl Batch {
             .filter(|p| selected.contains(p["id"].as_str().unwrap_or_default()))
             .cloned()
             .collect();
-        let authors: std::collections::BTreeSet<_> = chosen
-            .iter()
-            .filter_map(|p| p["authorId"].as_str())
-            .collect();
         let mut media = std::collections::BTreeSet::new();
         for post in &chosen {
             for ids in [&post["mediaIds"], &post["article"]["mediaIds"]] {
@@ -294,12 +293,7 @@ impl Batch {
             }
         }
         Ok(Self {
-            users: self
-                .users
-                .iter()
-                .filter(|u| authors.contains(u["id"].as_str().unwrap_or_default()))
-                .cloned()
-                .collect(),
+            users: Vec::new(),
             media: self
                 .media
                 .iter()

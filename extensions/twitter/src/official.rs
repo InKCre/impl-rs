@@ -175,8 +175,9 @@ impl Official {
             let user = state["account"]["user_id"]
                 .as_str()
                 .ok_or_else(|| conflict("Twitter account identity missing"))?;
+            native("users", &json!({"id":user}))?;
             let mut url = self.endpoint(&format!("users/{user}/bookmarks"))?;
-            url.query_pairs_mut().append_pair("max_results",&limit.to_string()).append_pair("tweet.fields","author_id,created_at,attachments,entities,lang,conversation_id,referenced_tweets,public_metrics,possibly_sensitive,note_tweet").append_pair("media.fields","alt_text,media_key,url,type,preview_image_url,width,height,duration_ms,variants").append_pair("user.fields","id,name,username,description,profile_image_url,url,protected,location,public_metrics,created_at").append_pair("expansions","author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id");
+            url.query_pairs_mut().append_pair("max_results",&limit.to_string()).append_pair("tweet.fields","author_id,created_at,attachments,entities,lang,conversation_id,referenced_tweets,public_metrics,possibly_sensitive,note_tweet").append_pair("media.fields","alt_text,media_key,url,type,preview_image_url,width,height,duration_ms,variants").append_pair("expansions","attachments.media_keys,referenced_tweets.id");
             if let Some(page) = page {
                 url.query_pairs_mut().append_pair("pagination_token", page);
             }
@@ -229,6 +230,7 @@ impl Official {
             let batch = convert(&raw, &value["includes"])?;
             let next = value["meta"]["next_token"].as_str().map(str::to_owned);
             return Ok(Page {
+                bookmark_user_id: user.to_owned(),
                 batch,
                 primary,
                 next,
@@ -361,37 +363,6 @@ pub fn convert(raw_posts: &[Value], includes: &Value) -> Result<Batch> {
         }
         media.push(item);
     }
-    let mut users = Vec::new();
-    for raw in items(includes, "users")? {
-        let mut user = json!({"id":raw["id"],"handle":raw["username"],"name":raw["name"]});
-        copy(
-            raw,
-            &mut user,
-            &[
-                ("profile_image_url", "avatarUrl"),
-                ("location", "location"),
-                ("url", "website"),
-                ("protected", "protected"),
-            ],
-        );
-        if let Some(description) = raw["description"].as_str() {
-            user["bio"] = json!({"text":html_escape::decode_html_entities(description)});
-        }
-        if raw.get("created_at").is_some() {
-            user["createdAt"] = json!(instant(&raw["created_at"])?);
-        }
-        counts(
-            &raw["public_metrics"],
-            &mut user,
-            &[
-                ("followers_count", "followers"),
-                ("following_count", "following"),
-                ("tweet_count", "posts"),
-            ],
-            &observed,
-        );
-        users.push(user);
-    }
     let mut posts = Vec::new();
     for raw in raw_posts.iter().chain(items(includes, "tweets")?) {
         let mut post = json!({"id":raw["id"],"authorId":raw["author_id"],"createdAt":instant(&raw["created_at"])?});
@@ -450,5 +421,5 @@ pub fn convert(raw_posts: &[Value], includes: &Value) -> Result<Batch> {
         }
         posts.push(post);
     }
-    Batch::parse(json!({"users":users,"posts":posts,"media":media}))
+    Batch::parse(json!({"posts":posts,"media":media}))
 }
