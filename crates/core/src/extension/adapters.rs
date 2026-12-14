@@ -67,7 +67,10 @@ impl RuntimeLink {
         if !self.selected(core).await? {
             return Err(Error::Conflict("Extension 精确选择已撤回".into()));
         }
-        let process = self.process()?;
+        Self::call_short(self.process()?.as_ref(), method, params).await
+    }
+
+    async fn call_short(process: &Process, method: &str, params: Value) -> Result<Value> {
         if super::storage_host::is_borrowed_storage() {
             return process
                 .try_call(method, params)
@@ -139,6 +142,7 @@ fn encode(value: impl serde::Serialize) -> Result<Value> {
 struct ResolverAdapter {
     link: RuntimeLink,
     capability: wire::ResolverCapability,
+    reader: Option<Arc<super::reader::Reader>>,
 }
 
 impl ResolverAdapter {
@@ -243,15 +247,26 @@ impl ResolverAdapter {
                 }),
             )
         };
-        let result = self
-            .link
-            .short(
-                context.knowledge.core(),
-                method,
-                params.map_err(knowledge_error)?,
-            )
-            .await
-            .map_err(knowledge_error)?;
+        let core = context.knowledge.core();
+        let params = params.map_err(knowledge_error)?;
+        let result = if let Some(reader) = &self.reader {
+            if !self.link.selected(core).await? {
+                return Err(k::Error::Unsupported(
+                    "Extension selection was withdrawn".into(),
+                ));
+            }
+            let active = self.link.process()?;
+            let process = reader.process(&active).await.map_err(knowledge_error)?;
+            if !active.is_alive() || !self.link.selected(core).await? {
+                return Err(k::Error::Unsupported(
+                    "Extension selection was withdrawn".into(),
+                ));
+            }
+            RuntimeLink::call_short(&process, method, params).await
+        } else {
+            self.link.short(core, method, params).await
+        }
+        .map_err(knowledge_error)?;
         if packed {
             serde_json::from_value::<wire::ResolverValue>(result)
                 .map(Into::into)
@@ -721,6 +736,7 @@ pub(super) async fn publish(
     descriptor: &Descriptor,
     process: &Arc<Process>,
     knowledge_only: bool,
+    reader: Option<Arc<super::reader::Reader>>,
 ) -> Result<()> {
     descriptor.capabilities.validate()?;
     for capability in &descriptor.capabilities.resolvers {
@@ -764,6 +780,7 @@ pub(super) async fn publish(
             .register_resolver(
                 owner,
                 Arc::new(ResolverAdapter {
+                    reader: reader.clone(),
                     link: link.clone(),
                     capability: capability.clone(),
                 }),

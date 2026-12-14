@@ -26,6 +26,7 @@ class FeedServer(ThreadingHTTPServer):
         self.version = 1
         self.requests = []
         self.slow_entered = threading.Event()
+        self.slow_finished = threading.Event()
         self.release_slow = threading.Event()
         self.attachment = b"InKCre opaque enclosure bytes\x00\x01\xff"
 
@@ -43,6 +44,7 @@ class FeedHandler(BaseHTTPRequestHandler):
         if self.path == "/slow.xml":
             server.slow_entered.set()
             server.release_slow.wait(timeout=20)
+            server.slow_finished.set()
             body = self.rss().encode()
         elif self.path == "/feed.xml":
             etag = f'"runtime-rss-{server.version}"'
@@ -261,6 +263,10 @@ class RuntimeJourney(Journey):
         slow_job = self.collect(slow)
         if not self.feed.slow_entered.wait(timeout=20):
             raise RuntimeError("RSS worker did not dispatch the actual HTTP request")
+        saved = self.request("GET", f"/api/v1/blocks/{item_ids[0]}/solved")
+        if saved["root"]["source_native_id"] != item["root"]["source_native_id"] or self.feed.slow_finished.is_set():
+            raise RuntimeError("读取存量条目等待了另一项仍在进行的 RSS 采集")
+        self.observations.append("长采集尚未结束时能独立读取已保存的 RSS 条目")
         self.request("POST", f"/api/v1/jobs/{slow_job}/abort")
         self.wait_job(slow_job, status="aborted", timeout=20)
         self.feed.release_slow.set()
