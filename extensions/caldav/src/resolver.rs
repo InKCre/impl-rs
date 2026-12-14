@@ -83,7 +83,7 @@ pub async fn read(core: &Core, request: ResolverRequest) -> Result<Value> {
         let text = if legacy {
             serde_json::from_str::<ResourceContent>(content)?.text
         } else {
-            serde_json::from_str::<GraphContent>(content)?.remainder
+            serde_json::from_str::<ResourceView>(content)?.remainder
         };
         let document = codec::parse(&text)?;
         if lexical_calendar {
@@ -158,7 +158,16 @@ mod tests {
         for (resolver, field) in [(LEGACY_CALENDAR, "text"), (CALENDAR, "remainder")] {
             let selection = crate::capability(resolver).relations;
             assert!(!selection.include_in && !selection.include_out);
-            let content = json!({"href": "fixture.ics", (field): wire}).to_string();
+            let mut root = json!({"href": "fixture.ics", (field): wire});
+            if resolver == CALENDAR {
+                assert!(serde_json::from_value::<ResourceView>(root.clone()).is_ok());
+                root["nextcloud"] = json!({
+                    "collection_url": "https://sync.invalid/cal/", "collection_path": "cal",
+                    "href": "fixture.ics", "job_id": 12345
+                });
+                assert!(serde_json::from_value::<GraphContent>(root.clone()).is_err());
+            }
+            let content = root.to_string();
             let request = |context| ResolverRequest {
                 resolver: resolver.into(),
                 input: ResolverInput {
