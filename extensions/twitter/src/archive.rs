@@ -168,8 +168,12 @@ async fn submit(core: &Core, value: Value) -> Result<Value> {
             let id = record["id"]
                 .as_str()
                 .ok_or_else(|| invalid("Archive native ID missing"))?;
-            let changed = result.changed.contains(&(kind.into(), id.into()));
             total += 1;
+            if kind == "users" && !batch.profiles_only() {
+                items.push(json!({"id":id,"status":"unchanged","reason":"Profile not saved. Submit users separately to save profiles."}));
+                continue;
+            }
+            let changed = result.changed.contains(&(kind.into(), id.into()));
             accepted += usize::from(changed);
             items.push(json!({"id":id,"status":if changed{"accepted"}else{"unchanged"}}));
         }

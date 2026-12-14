@@ -69,11 +69,11 @@ impl Extension for Telegram {
                     backfill_config_schema: None,
                 }],
                 resolvers: [
-                    (MESSAGE, "TelegramMessage", false),
-                    (ATTACHMENT, "TelegramAttachment", true),
+                    (MESSAGE, "TelegramMessage"),
+                    (ATTACHMENT, "TelegramAttachment"),
                 ]
                 .into_iter()
-                .map(|(id, name, out)| ResolverCapability {
+                .map(|(id, name)| ResolverCapability {
                     id: id.into(),
                     description: name.into(),
                     content: ContentContract {
@@ -82,7 +82,7 @@ impl Extension for Telegram {
                     },
                     relations: RelationSelection {
                         include_in: false,
-                        include_out: out,
+                        include_out: false,
                     },
                     read_methods: vec![],
                     draft: None,
@@ -233,59 +233,33 @@ impl Extension for Telegram {
                             .or(root.emoji.as_deref()),
                         false
                     ))),
-                    operation => {
-                        let children: Vec<_> = request
-                            .input
-                            .relations
-                            .iter()
-                            .filter(|r| {
-                                r.from_ == Some(request.input.block.id) && r.content == "content"
-                            })
-                            .collect();
-                        if children.len() > 1 {
-                            return Err(fail("Telegram attachment has multiple content children"));
-                        }
-                        let child = if let Some(edge) = children.first() {
-                            let id = edge.to_.ok_or_else(|| {
-                                fail("Telegram attachment content endpoint missing")
-                            })?;
-                            Some(
-                                self.core()?
-                                    .block_get(id)
-                                    .await
-                                    .map_err(|_| fail("Attachment content read failed"))?
-                                    .ok_or_else(|| fail("Attachment content child missing"))?,
-                            )
+                    ResolverOperation::Solve { .. } => {
+                        let mut connection = self.core()?.pool().acquire().await.map_err(db)?;
+                        let child =
+                            materialize::content(&mut connection, request.input.block.id).await?;
+                        Ok(json!({"root":root,"content":child}))
+                    }
+                    ResolverOperation::Text { .. } => {
+                        let text = [
+                            root.filename.as_deref(),
+                            root.title.as_deref(),
+                            root.performer.as_deref(),
+                            root.mime_type.as_deref(),
+                            Some(root.kind.as_str()),
+                            root.emoji.as_deref(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                        if text.is_empty() {
+                            Ok(Value::Null)
                         } else {
-                            None
-                        };
-                        match operation {
-                            ResolverOperation::Solve { .. } => {
-                                Ok(json!({"root":root,"content":child}))
-                            }
-                            ResolverOperation::Text { .. } => {
-                                let text = [
-                                    root.filename.as_deref(),
-                                    root.title.as_deref(),
-                                    root.performer.as_deref(),
-                                    root.mime_type.as_deref(),
-                                    Some(root.kind.as_str()),
-                                    root.emoji.as_deref(),
-                                ]
-                                .into_iter()
-                                .flatten()
-                                .filter(|s| !s.is_empty())
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                                if text.is_empty() {
-                                    Ok(Value::Null)
-                                } else {
-                                    Ok(json!(text))
-                                }
-                            }
-                            _ => Err(fail("Unknown Telegram Resolver read method")),
+                            Ok(json!(text))
                         }
                     }
+                    _ => Err(fail("Unknown Telegram Resolver read method")),
                 }
             }
             _ => Err(fail("Unknown Telegram Resolver")),
@@ -297,5 +271,48 @@ async fn main() {
     if serve(Telegram::default()).await.is_err() {
         eprintln!("Telegram extension protocol stopped");
         std::process::exit(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use inkcre_extension_sdk::{BlockSnapshot, ResolverInput, TextContext};
+
+    #[tokio::test]
+    async fn attachment_text_does_not_require_remote_or_graph_access() {
+        let mut plugin = Telegram::default();
+        let selection = plugin
+            .descriptor()
+            .capabilities
+            .resolvers
+            .into_iter()
+            .find(|r| r.id == ATTACHMENT)
+            .unwrap()
+            .relations;
+        assert!(!selection.include_in && !selection.include_out);
+        let data=json!({"kind":"video","file_id":"example","file_unique_id":"example-id","filename":"footage.mp4"}).to_string();
+        let request = ResolverRequest {
+            resolver: ATTACHMENT.into(),
+            input: ResolverInput {
+                block: BlockSnapshot {
+                    id: 1,
+                    resolver: ATTACHMENT.into(),
+                    storage: None,
+                    content: data.clone(),
+                },
+                content: Content::Text(data),
+                relations: vec![],
+            },
+            operation: ResolverOperation::Text {
+                refresh: false,
+                materialize_missing: true,
+                context: TextContext::Lexical,
+            },
+        };
+        assert_eq!(
+            plugin.resolver_read(request).await.unwrap(),
+            json!("footage.mp4\nvideo")
+        );
     }
 }

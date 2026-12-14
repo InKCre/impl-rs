@@ -105,11 +105,7 @@ def snapshots(tweets):
         seen.add(tweet.id)
         record = {
             "id": tweet.id,
-            "user": {
-                "id": tweet.user.id,
-                "screen_name": tweet.user.screen_name,
-                "name": tweet.user.name,
-            },
+            "user": {"id": tweet.user.id},
             "created_at": tweet.created_at_datetime.isoformat(),
         }
         records.append(record)

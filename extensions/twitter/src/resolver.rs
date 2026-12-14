@@ -3,10 +3,38 @@ use inkcre_core::{
     Core,
     knowledge::{ReadOptions, ReadValue, decode_unicode_bytes, format_label},
 };
-use inkcre_extension_sdk::{Content, ResolverOperation, ResolverRequest};
+use inkcre_extension_sdk::{Content, ResolverOperation, ResolverRequest, TextContext};
 use serde_json::{Value, json};
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
+}
+async fn byline(core: &Core, post: i32, uid: &str) -> Result<Option<String>> {
+    let content: Option<String> = sqlx::query_scalar(
+        "SELECT b.content FROM inkcre.relations r JOIN inkcre.blocks b ON b.id=r.to_
+         WHERE r.from_=$1 AND b.resolver=$2 AND b.storage IS NULL
+           AND CASE WHEN pg_input_is_valid(r.content,'jsonb') THEN r.content::jsonb END=$3
+         ORDER BY r.id LIMIT 1",
+    )
+    .bind(post)
+    .bind(USER)
+    .bind(json!({"schema":REFERENCE,"type":"author"}))
+    .fetch_optional(core.pool())
+    .await
+    .map_err(|_| conflict("Twitter author read failed"))?;
+    let Some(content) = content else {
+        return Ok(None);
+    };
+    let user: Value =
+        serde_json::from_str(&content).map_err(|_| invalid("Stored Twitter author invalid"))?;
+    if user["id"] != uid || user.as_object().is_some_and(|o| o.len() == 1) {
+        return Ok(None);
+    }
+    validate("TwitterUser", &user)?;
+    Ok(Some(format!(
+        "{} @{}",
+        text(&user, "name"),
+        text(&user, "handle")
+    )))
 }
 pub async fn read(core: &Core, request: ResolverRequest) -> Result<Value> {
     let raw = match &request.input.content {
@@ -63,42 +91,18 @@ pub async fn read(core: &Core, request: ResolverRequest) -> Result<Value> {
             };
             Ok(json!(format_label(prefix, Some(&label), first)))
         }
-        ResolverOperation::Text { .. } => {
+        ResolverOperation::Text { context, .. } => {
             let mut parts = Vec::new();
             match kind {
                 "posts" => {
                     parts.extend([format!("https://x.com/i/status/{id}"), id.into()]);
                     if !identity {
-                        parts.push(format!("author: {}", text(&root, "authorId")));
-                        for edge in &request.input.relations {
-                            if edge.from_ != Some(request.input.block.id) {
-                                continue;
-                            }
-                            let Ok(value) = serde_json::from_str::<Value>(&edge.content) else {
-                                continue;
-                            };
-                            if value != json!({"schema":REFERENCE,"type":"author"}) {
-                                continue;
-                            }
-                            if let Some(target) = edge.to_
-                                && let Some(author) = core
-                                    .block_get(target)
-                                    .await
-                                    .map_err(|_| conflict("Twitter author read failed"))?
-                                && author.resolver == USER
-                            {
-                                let author: Value = serde_json::from_str(&author.content)
-                                    .map_err(|_| invalid("Stored Twitter author invalid"))?;
-                                if author.as_object().is_some_and(|o| o.len() != 1) {
-                                    validate("TwitterUser", &author)?;
-                                    parts.push(format!(
-                                        "{} @{}",
-                                        text(&author, "name"),
-                                        text(&author, "handle")
-                                    ));
-                                }
-                            }
-                            break;
+                        let author = text(&root, "authorId");
+                        parts.push(format!("author: {author}"));
+                        if matches!(context, TextContext::Default)
+                            && let Some(name) = byline(core, request.input.block.id, author).await?
+                        {
+                            parts.push(name);
                         }
                         if let Some(value) = root["text"]["text"].as_str() {
                             parts.push(value.into())
@@ -167,21 +171,16 @@ async fn legacy_solved(
     let root = legacy_root(root)?;
     let mut attachments = Vec::new();
     let mut links = Vec::new();
-    for edge in &request.input.relations {
-        if edge.from_ != Some(request.input.block.id)
-            || (!edge.content.starts_with("attachment:") && edge.content != "entities:url")
-        {
-            continue;
-        }
-        let Some(id) = edge.to_ else { continue };
-        if core
-            .block_get(id)
-            .await
-            .map_err(|_| conflict("Legacy Twitter attachment lookup failed"))?
-            .is_none()
-        {
-            continue;
-        }
+    let edges: Vec<(String, i32)> = sqlx::query_as(
+        "SELECT r.content,b.id FROM inkcre.relations r JOIN inkcre.blocks b ON b.id=r.to_
+         WHERE r.from_=$1 AND (r.content LIKE 'attachment:%' OR r.content='entities:url')
+         ORDER BY r.id",
+    )
+    .bind(request.input.block.id)
+    .fetch_all(core.pool())
+    .await
+    .map_err(|_| conflict("Legacy Twitter attachment lookup failed"))?;
+    for (role, id) in edges {
         let value = core
             .knowledge()
             .solved_value(
@@ -193,7 +192,7 @@ async fn legacy_solved(
             )
             .await
             .map_err(|_| conflict("Legacy Twitter attachment resolution failed"))?;
-        if edge.content.starts_with("attachment:") {
+        if role.starts_with("attachment:") {
             attachments.push(value)
         } else if let ReadValue::Json(Value::String(link)) = value {
             links.push(link)
@@ -250,13 +249,62 @@ async fn legacy(core: &Core, request: ResolverRequest, root: Value) -> Result<Va
             .await
             .map(ReadValue::into_json),
         ResolverOperation::Text {
+            context,
             refresh,
             materialize_missing,
-            ..
         } => {
-            legacy_solved(core, &request, root, refresh, materialize_missing).await?;
+            if matches!(context, TextContext::Default) {
+                legacy_solved(core, &request, root, refresh, materialize_missing).await?;
+            }
             Ok(json!(source))
         }
         _ => Err(invalid("Unknown legacy Twitter read method")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use inkcre_extension_sdk::{BlockSnapshot, Extension, ResolverInput};
+
+    #[tokio::test]
+    async fn lexical_posts_need_no_relation_snapshot_or_database() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        pool.close().await;
+        let core = Core::from_pool(pool);
+        for capability in crate::Twitter::default()
+            .descriptor()
+            .capabilities
+            .resolvers
+        {
+            assert!(!capability.relations.include_in && !capability.relations.include_out);
+            let (record, expected) = match capability.id.as_str() {
+                LEGACY => (json!({"id":31,"text":"hello"}), "hello"),
+                POST => (
+                    json!({"id":"31","authorId":"17","createdAt":"2026-01-01T00:00:00Z","text":{"text":"hello"}}),
+                    "https://x.com/i/status/31\n31\nauthor: 17\nhello",
+                ),
+                _ => continue,
+            };
+            let request = ResolverRequest {
+                resolver: capability.id.clone(),
+                input: ResolverInput {
+                    block: BlockSnapshot {
+                        id: 1,
+                        storage: None,
+                        resolver: capability.id,
+                        content: record.to_string(),
+                    },
+                    content: Content::Text(record.to_string()),
+                    relations: vec![],
+                },
+                operation: ResolverOperation::Text {
+                    refresh: false,
+                    materialize_missing: false,
+                    context: TextContext::Lexical,
+                },
+            };
+            assert_eq!(read(&core, request).await.unwrap(), expected);
+        }
     }
 }

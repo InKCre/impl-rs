@@ -82,12 +82,7 @@ impl Rss {
     }
 }
 
-fn resolver_capability(
-    id: &str,
-    description: &str,
-    schema: Value,
-    include_out: bool,
-) -> ResolverCapability {
+fn resolver_capability(id: &str, description: &str, schema: Value) -> ResolverCapability {
     ResolverCapability {
         id: id.into(),
         description: description.into(),
@@ -97,7 +92,7 @@ fn resolver_capability(
         },
         relations: RelationSelection {
             include_in: false,
-            include_out,
+            include_out: false,
         },
         read_methods: vec![],
         draft: None,
@@ -146,19 +141,16 @@ impl Extension for Rss {
                         FEED_RESOLVER,
                         "Canonical feed metadata",
                         CanonicalFeed::schema(),
-                        false,
                     ),
                     resolver_capability(
                         ITEM_RESOLVER,
                         "Feed item and graph-owned content projections",
                         CanonicalItem::schema(),
-                        true,
                     ),
                     resolver_capability(
                         ENCLOSURE_RESOLVER,
                         "Protocol-authored enclosure metadata",
                         CanonicalEnclosure::schema(),
-                        true,
                     ),
                 ],
                 ..Default::default()

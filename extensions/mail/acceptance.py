@@ -448,8 +448,11 @@ def main():
 
         solved = invoke(email, "get_solved_content", {"materialize_missing": False})
         assert solved["root"]["subject"] == "Mail subject"
-        flag = solved["flags"][0]["flag"]["block"]["id"]
-        assert invoke(flag, "get_text", {}) == "\\Seen: The message has been read."
+        assert solved["flags"] == []
+        assert solved["mailboxes"][0]["relation"]["flags"] == [
+          {"name": "\\Seen", "description": "The message has been read."}
+        ]
+        assert all(e["content"] != "has" for e in outgoing(mailbox))
         html_body = next(
           body
           for body in solved["bodies"]
@@ -500,6 +503,13 @@ def main():
         assert len(multipart_paths) >= 2
         parent_id = solved["references"][0]["block"]["id"]
         parent_root = solved["references"][0]["solved_content"]["root"]
+        parent_root["subject"] = ""
+        journey.request(
+          "PATCH", f"/blocks/{parent_id}", {"content": json.dumps(parent_root)}
+        )
+        assert (
+          invoke(parent_id, "get_text", {"context": "lexical"}) == parent_root["message_id"]
+        )
         parent_root["subject"] = "Thread parent"
         journey.request(
           "PATCH", f"/blocks/{parent_id}", {"content": json.dumps(parent_root)}
@@ -522,6 +532,32 @@ def main():
         job("backfill", {"since": "2019-01-01", "before": "2021-01-01"})
         source = journey.request("GET", f"/sources/{source['id']}")
         assert source["state"]["checkpoints"] == before and (123, 1) not in state["seen"]
+        # Simulate an old graph, including a user reference to the standalone Flag.
+        membership = next(e for e in outgoing(mailbox) if e["to_block_id"] == email)
+        old = json.loads(membership["content"])
+        [seen] = old.pop("flags")
+        journey.request(
+          "PATCH", f"/relations/{membership['id']}", {"content": json.dumps(old)}
+        )
+        flag = journey.request(
+          "POST",
+          "/api/v1/blocks",
+          {"resolver": "extensions.mail.flag.v1", "content": json.dumps(seen)},
+          expected=201,
+        )["id"]
+        for start, end, kind in [
+          (mailbox, flag, "has"),
+          (flag, email, "tags"),
+          (email, flag, "note"),
+        ]:
+          journey.request(
+            "POST",
+            "/relations",
+            {"from_block_id": start, "to_block_id": end, "content": kind},
+          )
+        legacy = invoke(email, "get_solved_content", {"materialize_missing": False})
+        assert legacy["flags"][0]["flag"]["block"]["id"] == flag
+        assert invoke(flag, "get_text", {}) == "\\Seen: The message has been read."
         state["phase"] = 1
         state["mailbox"] = "Renamed Inbox"
         second = job()
@@ -532,9 +568,19 @@ def main():
         )
         source = journey.request("GET", f"/sources/{source['id']}")
         assert source["state"]["checkpoints"][str(mailbox)]["last_uid"] == 8
+        replaced = journey.request("GET", f"/relations/{membership['id']}")
+        assert json.loads(replaced["content"])["flags"] == [
+          {
+            "name": "\\Flagged",
+            "description": "The message is marked for special attention.",
+          }
+        ]
+        assert {edge["content"] for edge in edges(flag)} == {"has", "note"}
         state["phase"] = 2
         third = job()
         assert third["state"]["counts"]["removals"] == 1
+        assert not any(e["to_block_id"] == email for e in outgoing(mailbox))
+        assert block(flag)["id"] == flag
         latest_email = next(
           e["to_block_id"]
           for e in outgoing(mailbox)

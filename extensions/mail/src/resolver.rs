@@ -372,7 +372,7 @@ async fn read_json(core: &Core, request: ResolverRequest) -> Result<Value> {
             let text = match kind {
                 EMAIL => {
                     let mut parts = vec![];
-                    if let Some(subject) = root["subject"].as_str() {
+                    if let Some(subject) = root["subject"].as_str().filter(|s| !s.is_empty()) {
                         parts.push(subject.to_owned())
                     }
                     if !matches!(context, TextContext::Lexical) {
@@ -400,7 +400,11 @@ async fn read_json(core: &Core, request: ResolverRequest) -> Result<Value> {
                         }
                     }
                     if parts.is_empty() {
-                        root["message_id"].as_str().unwrap_or("email").into()
+                        root["message_id"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("email")
+                            .into()
                     } else {
                         parts.join("\n\n")
                     }

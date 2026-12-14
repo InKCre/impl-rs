@@ -69,23 +69,20 @@ impl Extension for Twitter {
                 http_ingress: Some(setup::ingress()),
                 passive_knowledge: true,
                 resolvers: [
-                    (LEGACY, "Tweet", true),
-                    (POST, "NativeTwitterPost", true),
-                    (USER, "NativeTwitterUser", false),
-                    (MEDIA, "NativeTwitterMedia", false),
+                    (LEGACY, "Tweet"),
+                    (POST, "NativeTwitterPost"),
+                    (USER, "NativeTwitterUser"),
+                    (MEDIA, "NativeTwitterMedia"),
                 ]
                 .into_iter()
-                .map(|(id, model, out)| ResolverCapability {
+                .map(|(id, model)| ResolverCapability {
                     id: id.into(),
                     description: model.into(),
                     content: ContentContract {
                         kind: ContentKind::Json,
                         schema: Some(schemas()[model].clone()),
                     },
-                    relations: RelationSelection {
-                        include_in: false,
-                        include_out: out,
-                    },
+                    relations: RelationSelection::default(),
                     read_methods: vec![],
                     draft: None,
                 })

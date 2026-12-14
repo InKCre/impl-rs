@@ -41,6 +41,17 @@ pub struct GraphContent {
     pub href: String,
     pub remainder: String,
 }
+
+// Read-only projections can ignore the Python writer's private sync state.
+// Keep GraphContent strict for load/save: rewriting it would discard the binding.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceView {
+    pub href: String,
+    pub remainder: String,
+    #[serde(rename = "nextcloud")]
+    _nextcloud: Option<serde::de::IgnoredAny>,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Representation {

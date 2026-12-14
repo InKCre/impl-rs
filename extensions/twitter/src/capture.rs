@@ -7,6 +7,7 @@ use crate::{
 use inkcre_core::Core;
 use serde_json::Value;
 pub struct Page {
+    pub bookmark_user_id: String,
     pub batch: Batch,
     pub primary: Vec<String>,
     pub next: Option<String>,

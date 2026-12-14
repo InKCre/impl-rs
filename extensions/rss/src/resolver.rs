@@ -45,16 +45,15 @@ fn plain(value: Option<&str>, media: Option<&str>) -> Result<Option<String>> {
     Ok(Some(value.into()))
 }
 
-fn edges(request: &ResolverRequest, kind: &str) -> Result<Vec<i32>> {
-    request
-        .input
-        .relations
-        .iter()
-        .filter(|edge| edge.from_ == Some(request.input.block.id) && edge.content == kind)
-        .map(|edge| {
-            edge.to_
-                .ok_or(Error::Integrity("RSS graph projection has no endpoint"))
-        })
+async fn outgoing(core: &Core, block: i32) -> Result<Vec<(String, Option<i32>)>> {
+    Ok(sqlx::query_as("SELECT content, to_ FROM inkcre.relations WHERE from_=$1 AND content IN ('feed','enclosure','full_text','content') ORDER BY id")
+        .bind(block).fetch_all(core.pool()).await?)
+}
+
+fn edges(rows: &[(String, Option<i32>)], kind: &str) -> Result<Vec<i32>> {
+    rows.iter()
+        .filter(|(role, _)| role == kind)
+        .map(|(_, target)| target.ok_or(Error::Integrity("RSS graph projection has no endpoint")))
         .collect()
 }
 
@@ -73,9 +72,10 @@ async fn solved_item(
 ) -> Result<SolvedItem> {
     let root: CanonicalItem = decode(&request.input.content)?;
     root.validate()?;
-    let feed = edges(request, "feed")?;
-    let enclosures = edges(request, "enclosure")?;
-    let full_text = edges(request, "full_text")?;
+    let relations = outgoing(core, request.input.block.id).await?;
+    let feed = edges(&relations, "feed")?;
+    let enclosures = edges(&relations, "enclosure")?;
+    let full_text = edges(&relations, "full_text")?;
     if feed.len() > 1 || full_text.len() > 1 {
         return Err(Error::Integrity(
             "feed item has ambiguous graph-owned projections",
@@ -125,31 +125,38 @@ pub async fn read(core: &Core, request: ResolverRequest) -> Result<Value> {
                 materialize_missing,
                 context,
             } => {
-                let solved = solved_item(core, &request, *materialize_missing).await?;
-                let full_text = if matches!(context, TextContext::Default) {
-                    if let Some(block) = solved.full_text_block_id {
-                        core.knowledge()
-                            .text(
-                                block,
-                                TextOptions {
-                                    refresh: *refresh,
-                                    materialize_missing: *materialize_missing,
-                                    context: TextProjectionContext::Default,
-                                },
-                            )
-                            .await?
-                    } else {
-                        None
+                let (root, full_text) = match context {
+                    TextContext::Lexical => {
+                        let item: CanonicalItem = decode(&request.input.content)?;
+                        item.validate()?;
+                        (item, None)
                     }
-                } else {
-                    None
+                    TextContext::Default => {
+                        let solved = solved_item(core, &request, *materialize_missing).await?;
+                        let text = match solved.full_text_block_id {
+                            Some(block) => {
+                                core.knowledge()
+                                    .text(
+                                        block,
+                                        TextOptions {
+                                            refresh: *refresh,
+                                            materialize_missing: *materialize_missing,
+                                            context: TextProjectionContext::Default,
+                                        },
+                                    )
+                                    .await?
+                            }
+                            None => None,
+                        };
+                        (solved.root, text)
+                    }
                 };
                 let parts = [
-                    plain(solved.root.title.as_deref(), None)?,
-                    plain(solved.root.summary.as_deref(), Some("text/html"))?,
+                    plain(root.title.as_deref(), None)?,
+                    plain(root.summary.as_deref(), Some("text/html"))?,
                     full_text.or(plain(
-                        solved.root.authored_content.as_deref(),
-                        solved.root.authored_content_type.as_deref(),
+                        root.authored_content.as_deref(),
+                        root.authored_content_type.as_deref(),
                     )?),
                 ];
                 Ok(optional_text(join(parts)))
@@ -177,7 +184,8 @@ pub async fn read(core: &Core, request: ResolverRequest) -> Result<Value> {
             let enclosure: CanonicalEnclosure = decode(&request.input.content)?;
             match request.operation {
                 ResolverOperation::Solve { .. } => {
-                    let ids = edges(&request, "content")?;
+                    let relations = outgoing(core, request.input.block.id).await?;
+                    let ids = edges(&relations, "content")?;
                     if ids.len() > 1 {
                         return Err(Error::Integrity(
                             "enclosure has more than one semantic child",
@@ -197,5 +205,51 @@ pub async fn read(core: &Core, request: ResolverRequest) -> Result<Value> {
             }
         }
         _ => Err(Error::Invalid("unknown RSS Resolver")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use inkcre_extension_sdk::{BlockSnapshot, Extension, ResolverInput};
+
+    #[tokio::test]
+    async fn lexical_text_uses_only_the_observed_item_even_when_enrichment_is_enabled() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        pool.close().await;
+        let core = Core::from_pool(pool);
+        let selection = crate::Rss::default()
+            .descriptor()
+            .capabilities
+            .resolvers
+            .into_iter()
+            .find(|r| r.id == ITEM_RESOLVER)
+            .unwrap()
+            .relations;
+        assert!(!selection.include_in && !selection.include_out);
+        let data = json!({"title":"Entry","summary":"<p>Summary</p>","authored_content":"Excerpt"})
+            .to_string();
+        let request = ResolverRequest {
+            resolver: ITEM_RESOLVER.into(),
+            input: ResolverInput {
+                block: BlockSnapshot {
+                    id: 1,
+                    resolver: ITEM_RESOLVER.into(),
+                    storage: None,
+                    content: data.clone(),
+                },
+                content: Content::Text(data),
+                relations: vec![],
+            },
+            operation: ResolverOperation::Text {
+                refresh: false,
+                materialize_missing: true,
+                context: TextContext::Lexical,
+            },
+        };
+        assert_eq!(
+            read(&core, request).await.unwrap(),
+            json!("Entry\n\nSummary\n\nExcerpt")
+        );
     }
 }

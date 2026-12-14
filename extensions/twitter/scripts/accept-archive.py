@@ -268,8 +268,8 @@ with tempfile.TemporaryDirectory(dir=root / ".runtime") as tmp:
         )
         assert accepted["summary"] == {
             "total": 3,
-            "accepted": 3,
-            "unchanged": 0,
+            "accepted": 2,
+            "unchanged": 1,
             "partial": 0,
             "failed": 0,
         }
@@ -282,8 +282,24 @@ with tempfile.TemporaryDirectory(dir=root / ".runtime") as tmp:
         )
         assert unchanged["summary"]["unchanged"] == 3
         querypath = "/twitter/x-monkey/api/v1/archive/query"
-        query = {"posts": [post, missing, post]}
+        assert accepted["users"][0]["status"] == "unchanged"
+        assert "not saved" in accepted["users"][0]["reason"]
+        query = {"posts": [post, missing, post], "users": [author]}
         result, _ = request("POST", querypath, query, cookie=cookie, headers=standard)
+        assert result["users"] == [{"id": author, "status": "missing"}]
+        metadata = db.execute(
+            "SELECT id FROM inkcre.blocks WHERE resolver='extensions.twitter.tweet.v2' AND content::jsonb->>'id'=%s",
+            (post,),
+        ).fetchone()[0]
+        read_text = f"/blocks/{metadata}/text"
+        lexical = f"https://x.com/i/status/{post}\n{post}\nauthor: {author}\n{marker}"
+        assert j.request("GET", read_text) == lexical
+        profile, _ = request(
+            "POST", path, {"users": body["users"]}, cookie=cookie, headers=standard
+        )
+        assert profile["summary"]["accepted"] == 1
+        result, _ = request("POST", querypath, query, cookie=cookie, headers=standard)
+        assert result["users"][0]["data"] == body["users"][0]
         assert [row["status"] for row in result["posts"]] == [
             "found",
             "missing",
@@ -306,11 +322,14 @@ with tempfile.TemporaryDirectory(dir=root / ".runtime") as tmp:
             headers=standard,
             expected=422,
         )
-        metadata = db.execute(
-            "SELECT id FROM inkcre.blocks WHERE resolver='extensions.twitter.tweet.v2' AND content::jsonb->>'id'=%s",
-            (post,),
-        ).fetchone()[0]
         assert j.request("GET", f"/blocks/{metadata}/label") == "tweet <" + marker + ">"
+        assert j.request("GET", read_text + "?context=lexical") == lexical
+        assert "Fixture @fixture" in j.request("GET", read_text)
+        renamed = {"id": author, "handle": "renamed", "name": "Updated"}
+        request("POST", path, {"users": [renamed]}, cookie=cookie, headers=standard)
+        request("POST", path, body, cookie=cookie, headers=standard)
+        assert "Updated @renamed" in j.request("GET", read_text)
+        assert j.request("GET", read_text + "?context=lexical") == lexical
         mediaid = db.execute(
             "SELECT id FROM inkcre.blocks WHERE resolver='extensions.twitter.media.v1' AND content::jsonb->>'id'=%s",
             (media,),
@@ -327,6 +346,24 @@ with tempfile.TemporaryDirectory(dir=root / ".runtime") as tmp:
             "UPDATE inkcre.blocks SET content=%s WHERE id=%s",
             (json.dumps(body["media"][0]), mediaid),
         )
+        legacy, link = db.execute(
+            "WITH tweet AS (INSERT INTO inkcre.blocks(resolver,content) VALUES "
+            "('extensions.twitter.tweet.v1',%s) RETURNING id), "
+            "url AS (INSERT INTO inkcre.blocks(resolver,content) VALUES "
+            "('core.text.v1',%s) RETURNING id) SELECT tweet.id,url.id FROM tweet,url",
+            (json.dumps({"id": int(prefix), "text": marker}), "https://example.org/legacy"),
+        ).fetchone()
+        try:
+            db.execute(
+                "INSERT INTO inkcre.relations(from_,to_,content) VALUES (%s,%s,'entities:url')",
+                (legacy, link),
+            )
+            assert j.request("GET", f"/blocks/{legacy}/text?context=lexical") == marker
+            assert j.request("GET", f"/blocks/{legacy}/solved")["links"] == [
+                "https://example.org/legacy"
+            ]
+        finally:
+            db.execute("DELETE FROM inkcre.blocks WHERE id=ANY(%s)", ([legacy, link],))
         _, headers = request("POST", "/twitter/x-monkey/session", {}, peer=True)
         renewal_cookie = cookie_from(headers)
         time.sleep(session_lifetime_seconds / 2 + 0.25)

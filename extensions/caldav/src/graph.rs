@@ -57,7 +57,7 @@ async fn semantic(
         let text = if [LEGACY_CALENDAR, LEGACY_CONTACT].contains(&block.resolver.as_str()) {
             serde_json::from_str::<ResourceContent>(&block.content)?.text
         } else {
-            serde_json::from_str::<GraphContent>(&block.content)?.remainder
+            serde_json::from_str::<ResourceView>(&block.content)?.remainder
         };
         return Ok(PropertyData::Text(codec::uid(&text)?));
     }
@@ -534,7 +534,7 @@ pub async fn solve_resource(core: &Core, id: i32) -> Result<ResourceContent> {
     .fetch_optional(tx.connection())
     .await?
     .ok_or(Error::Integrity("DAV resource is missing"))?;
-    let root: GraphContent = serde_json::from_str(&block.content)?;
+    let root: ResourceView = serde_json::from_str(&block.content)?;
     let relations: Vec<Relation> = sqlx::query_as(
         "SELECT id,from_,to_,content,updated_at FROM inkcre.relations WHERE from_=$1 ORDER BY id",
     )

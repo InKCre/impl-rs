@@ -211,7 +211,7 @@ fn identity(c: &Component) -> (String, String, String) {
             .unwrap_or_default(),
     )
 }
-fn is_calendar(c: &Component) -> bool {
+pub(crate) fn is_calendar(c: &Component) -> bool {
     ["VEVENT", "VTODO", "VJOURNAL"].contains(&c.name.as_str())
 }
 pub fn uid(text: &str) -> Result<String> {

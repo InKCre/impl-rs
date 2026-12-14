@@ -66,8 +66,10 @@ impl Extension for Mail {
                     schema: Some(schema),
                 },
                 relations: RelationSelection {
-                    include_in: [EMAIL, PART].contains(&id),
-                    include_out: [EMAIL, PART, LIST].contains(&id),
+                    // Email reads its graph on demand. Host snapshots would also
+                    // traverse it for local-only lexical text and labels.
+                    include_in: id == PART,
+                    include_out: [PART, LIST].contains(&id),
                 },
                 read_methods: vec![],
                 draft: None,
