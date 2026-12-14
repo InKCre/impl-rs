@@ -182,8 +182,7 @@ pub async fn prepare(
                     && value["type"] == "contains"
                     && value["uid_validity"] != *epoch
                 {
-                    remove_edge(&mut tx, edge_id).await?;
-                    clear_flags(&mut tx, block, email).await?;
+                    remove_occurrence(&mut tx, block, edge_id, email, &value).await?;
                 }
             }
         }
@@ -245,19 +244,17 @@ async fn locator(
     mailbox: i32,
     epoch: u32,
     uid: u32,
-) -> Result<Option<(i32, i32)>> {
-    let found: Vec<_> = relations(tx, mailbox)
+) -> Result<Option<(i32, i32, Value)>> {
+    let mut found = relations(tx, mailbox)
         .await?
         .into_iter()
-        .filter(|(_, _, content)| {
-            serde_json::from_str::<Value>(content)
-                .ok()
-                .is_some_and(|v| {
-                    v["type"] == "contains" && v["uid_validity"] == epoch && v["uid"] == uid
-                })
-        })
-        .collect();
-    Ok((found.len() == 1).then(|| (found[0].0, found[0].1)))
+        .filter_map(|(id, email, content)| {
+            let value = serde_json::from_str::<Value>(&content).ok()?;
+            (value["type"] == "contains" && value["uid_validity"] == epoch && value["uid"] == uid)
+                .then_some((id, email, value))
+        });
+    let first = found.next();
+    Ok(if found.next().is_none() { first } else { None })
 }
 pub async fn apply(
     core: &Core,
@@ -281,8 +278,7 @@ pub async fn apply(
                 && value["type"] == "contains"
                 && value["uid_validity"] != batch.next.uid_validity
             {
-                remove_edge(&mut tx, id).await?;
-                clear_flags(&mut tx, mailbox, email).await?;
+                remove_occurrence(&mut tx, mailbox, id, email, &value).await?;
             }
         }
     }
@@ -292,18 +288,17 @@ pub async fn apply(
     let mut flags = 0;
     let mut removed = 0;
     for (uid, values) in &batch.flags {
-        if let Some((_, email)) = locator(&mut tx, mailbox, batch.next.uid_validity, *uid).await? {
-            replace_flags(&mut tx, mailbox, email, values).await?;
+        if let Some(occurrence) = locator(&mut tx, mailbox, batch.next.uid_validity, *uid).await? {
+            replace_flags(&mut tx, mailbox, occurrence, values).await?;
             flags += 1;
         }
     }
     if config.synchronize_deletions {
         for uid in &batch.removed {
-            if let Some((edge_id, email)) =
+            if let Some((edge_id, email, value)) =
                 locator(&mut tx, mailbox, batch.next.uid_validity, *uid).await?
             {
-                remove_edge(&mut tx, edge_id).await?;
-                clear_flags(&mut tx, mailbox, email).await?;
+                remove_occurrence(&mut tx, mailbox, edge_id, email, &value).await?;
                 removed += 1;
             }
         }
@@ -325,7 +320,8 @@ async fn reconcile_message(
     message: &Message,
 ) -> Result<()> {
     let mut selected = None;
-    if let Some((_, id)) = locator(tx, mailbox, epoch, message.uid).await? {
+    let previous = locator(tx, mailbox, epoch, message.uid).await?;
+    if let Some((_, id, _)) = &previous {
         let raw: String =
             sqlx::query_scalar("SELECT content FROM inkcre.blocks WHERE id=$1 AND resolver=$2")
                 .bind(id)
@@ -335,7 +331,7 @@ async fn reconcile_message(
                 .map_err(db)?;
         let prior: Email = serde_json::from_str(&raw).map_err(db)?;
         if compatible(&prior, &message.root) {
-            selected = Some(id)
+            selected = Some(*id)
         }
     }
     for (key, value, strong) in [
@@ -412,28 +408,24 @@ async fn reconcile_message(
     } else {
         create(tx, EMAIL, &json!(message.root).to_string()).await?
     };
-    if let Some((edge_id, old)) = locator(tx, mailbox, epoch, message.uid).await?
-        && old != email
-    {
-        remove_edge(tx, edge_id).await?;
-        clear_flags(tx, mailbox, old).await?;
-    }
-    for (edge_id, child, content) in relations(tx, mailbox).await? {
-        if child == email
-            && serde_json::from_str::<Value>(&content)
-                .ok()
-                .is_some_and(|v| v["type"] == "contains")
-        {
-            remove_edge(tx, edge_id).await?;
+    match previous {
+        Some(occurrence) if occurrence.1 == email => {
+            replace_flags(tx, mailbox, occurrence, &message.flags).await?;
+        }
+        other => {
+            if let Some((id, old, value)) = other {
+                remove_occurrence(tx, mailbox, id, old, &value).await?;
+            }
+            edge(
+                tx,
+                mailbox,
+                email,
+                json!({"type":"contains", "uid_validity":epoch, "uid":message.uid,
+                    "flags":flag_snapshot(&message.flags, &[])}),
+            )
+            .await?;
         }
     }
-    edge(
-        tx,
-        mailbox,
-        email,
-        json!({"type":"contains","uid_validity":epoch,"uid":message.uid}),
-    )
-    .await?;
     let existing = relations(tx, email).await?;
     let mut parts = BTreeMap::new();
     let mut html = vec![];
@@ -541,7 +533,6 @@ async fn reconcile_message(
             edge(tx, email, target, json!(format!("{prefix}:{order}"))).await?;
         }
     }
-    replace_flags(tx, mailbox, email, &message.flags).await?;
     let re =
         regex::Regex::new(r#"(?i)(?:src|href)\s*=\s*['"]\s*([^'"\s>]+)"#).expect("static regex");
     for (body, content) in html {
@@ -575,59 +566,95 @@ fn compatible(a: &Email, b: &Email) -> bool {
     .iter()
     .all(|(a, b)| a.is_none() || b.is_none() || a == b)
 }
-async fn clear_flags(tx: &mut Tx<'_>, mailbox: i32, email: i32) -> Result<()> {
-    sqlx::query("DELETE FROM inkcre.relations tags USING inkcre.relations owns WHERE owns.from_=$1 AND owns.content='has' AND tags.from_=owns.to_ AND tags.to_=$2 AND tags.content='tags'").bind(mailbox).bind(email).execute(&mut **tx).await.map_err(db)?;
+async fn delete_legacy_tags(tx: &mut Tx<'_>, mailbox: i32, email: i32) -> Result<()> {
+    // Preserve Flag Blocks, unrelated references, and applications with ambiguous ownership.
+    sqlx::query(
+        "DELETE FROM inkcre.relations tags
+         USING inkcre.relations owns, inkcre.blocks flag
+         WHERE owns.from_=$1 AND owns.content='has' AND owns.to_=flag.id
+           AND flag.resolver=$3 AND tags.from_=flag.id AND tags.to_=$2 AND tags.content='tags'
+           AND NOT EXISTS (SELECT 1 FROM inkcre.relations other
+                           WHERE other.to_=flag.id AND other.content='has' AND other.from_<>$1)",
+    )
+    .bind(mailbox)
+    .bind(email)
+    .bind(FLAG)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     Ok(())
 }
-async fn replace_flags(tx: &mut Tx<'_>, mailbox: i32, email: i32, values: &[String]) -> Result<()> {
-    clear_flags(tx, mailbox, email).await?;
-    let owned = relations(tx, mailbox).await?;
-    let mut seen = std::collections::BTreeSet::new();
-    for name in values {
-        let normalized = name.to_lowercase();
-        if normalized == "\\recent" || !seen.insert(normalized.clone()) {
+
+async fn remove_occurrence(
+    tx: &mut Tx<'_>,
+    mailbox: i32,
+    id: i32,
+    email: i32,
+    value: &Value,
+) -> Result<()> {
+    if value.get("flags").is_none() {
+        delete_legacy_tags(tx, mailbox, email).await?;
+    }
+    remove_edge(tx, id).await
+}
+
+fn flag_snapshot(values: &[String], previous: &[Flag]) -> Vec<Flag> {
+    let mut flags = BTreeMap::new();
+    for value in values {
+        let key = value.to_ascii_lowercase();
+        if key == "\\recent" {
             continue;
         }
-        let mut matches = vec![];
-        for (_, id, content) in &owned {
-            if content != "has" {
-                continue;
-            }
-            let raw: Option<String> =
-                sqlx::query_scalar("SELECT content FROM inkcre.blocks WHERE id=$1 AND resolver=$2")
-                    .bind(id)
-                    .bind(FLAG)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(db)?;
-            if raw
-                .and_then(|s| serde_json::from_str::<Flag>(&s).ok())
-                .is_some_and(|v| v.name.eq_ignore_ascii_case(name))
-            {
-                matches.push(*id)
-            }
-        }
-        let flag = if matches.len() == 1 {
-            matches[0]
-        } else {
-            let description = match normalized.as_str() {
-                "\\seen" => Some("The message has been read."),
-                "\\answered" => Some("The message has been answered."),
-                "\\flagged" => Some("The message is marked for special attention."),
-                "\\deleted" => Some("The message is marked for removal from this mailbox."),
-                "\\draft" => Some("The message is a draft."),
-                _ => None,
-            };
-            let id = create(
-                tx,
-                FLAG,
-                &json!({"name":name,"description":description}).to_string(),
-            )
-            .await?;
-            edge(tx, mailbox, id, json!("has")).await?;
-            id
+        let (name, description) = match key.as_str() {
+            "\\seen" => ("\\Seen", Some("The message has been read.")),
+            "\\answered" => ("\\Answered", Some("The message has been answered.")),
+            "\\flagged" => (
+                "\\Flagged",
+                Some("The message is marked for special attention."),
+            ),
+            "\\deleted" => (
+                "\\Deleted",
+                Some("The message is marked for removal from this mailbox."),
+            ),
+            "\\draft" => ("\\Draft", Some("The message is a draft.")),
+            _ => (
+                previous
+                    .iter()
+                    .find(|flag| flag.name.eq_ignore_ascii_case(value))
+                    .map_or(value.as_str(), |flag| flag.name.as_str()),
+                None,
+            ),
         };
-        edge(tx, flag, email, json!("tags")).await?;
+        flags.entry(key).or_insert_with(|| Flag {
+            name: name.to_owned(),
+            description: description.map(str::to_owned),
+        });
+    }
+    flags.into_values().collect()
+}
+
+async fn replace_flags(
+    tx: &mut Tx<'_>,
+    mailbox: i32,
+    (id, email, mut value): (i32, i32, Value),
+    values: &[String],
+) -> Result<()> {
+    let previous: Vec<Flag> = match value.get("flags") {
+        Some(flags) => serde_json::from_value(flags.clone()).map_err(db)?,
+        None => {
+            delete_legacy_tags(tx, mailbox, email).await?;
+            vec![]
+        }
+    };
+    let flags = json!(flag_snapshot(values, &previous));
+    if value["flags"] != flags {
+        value["flags"] = flags;
+        sqlx::query("UPDATE inkcre.relations SET content=$2 WHERE id=$1")
+            .bind(id)
+            .bind(value.to_string())
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
     }
     Ok(())
 }
@@ -639,10 +666,10 @@ pub async fn record_seen(
 ) -> Result<()> {
     let mut tx = begin(core).await?;
     for message in messages {
-        if let Some((_, email)) = locator(&mut tx, mailbox, epoch, message.uid).await? {
+        if let Some(occurrence) = locator(&mut tx, mailbox, epoch, message.uid).await? {
             let mut flags = message.flags.clone();
             flags.push("\\Seen".into());
-            replace_flags(&mut tx, mailbox, email, &flags).await?;
+            replace_flags(&mut tx, mailbox, occurrence, &flags).await?;
         }
     }
     tx.commit().await.map_err(db)
