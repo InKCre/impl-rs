@@ -307,6 +307,25 @@ impl k::Resolver for ResolverAdapter {
         }
     }
 
+    fn lexical_parts(&self) -> Vec<k::LexicalPart> {
+        if self.link.extension != "inkcre/mail" || self.capability.id != "extensions.mail.email.v1"
+        {
+            return Vec::new();
+        }
+        [
+            "core.text.v1",
+            "core.html.v1",
+            "extensions.mail.newsletter_text.v1",
+            "extensions.mail.newsletter_html.v1",
+        ]
+        .into_iter()
+        .map(|resolver| k::LexicalPart {
+            resolver: resolver.into(),
+            relation: serde_json::json!({"role":"body"}),
+        })
+        .collect()
+    }
+
     fn validate_content(&self, content: &HydratedContent) -> k::Result<()> {
         let invalid = || k::Error::InvalidContent {
             resolver: self.capability.id.clone(),

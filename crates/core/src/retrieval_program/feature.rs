@@ -61,6 +61,10 @@ pub struct FeatureResult {
     pub empty_lexical: bool,
 }
 
+fn missing_projection(sqlstate: Option<&str>) -> bool {
+    matches!(sqlstate, Some("42P01" | "42703"))
+}
+
 impl Core {
     pub async fn query_features(&self, mut request: FeatureQuery) -> Result<FeatureResult> {
         request.validate()?;
@@ -100,13 +104,9 @@ impl Core {
                             ("unavailable", "Feature retrieval unavailable")
                         }
                         Error::Database(ref error)
-                            if feature == Feature::Lexical
-                                && error.as_database_error().is_some_and(|error| {
-                                    matches!(
-                                        error.code().as_deref(),
-                                        Some("42P01" | "42703" | "42501")
-                                    )
-                                }) =>
+                            if error.as_database_error().is_some_and(|error| {
+                                missing_projection(error.code().as_deref())
+                            }) =>
                         {
                             ("unavailable", "Feature retrieval unavailable")
                         }
@@ -219,5 +219,20 @@ impl Core {
             });
         }
         Ok(items)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missing_projection;
+
+    #[test]
+    fn only_missing_projection_tables_or_columns_are_unavailable() {
+        for code in ["42P01", "42703"] {
+            assert!(missing_projection(Some(code)), "{code}");
+        }
+        for code in [Some("42501"), Some("57014"), None] {
+            assert!(!missing_projection(code), "{code:?}");
+        }
     }
 }

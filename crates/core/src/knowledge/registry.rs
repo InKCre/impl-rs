@@ -1,4 +1,6 @@
-use super::{Error, Resolver, ResolverDescriptor, Result, StorageDescriptor, StorageHandler};
+use super::{
+    Error, LexicalPart, Resolver, ResolverDescriptor, Result, StorageDescriptor, StorageHandler,
+};
 use std::{
     collections::BTreeMap,
     sync::{Arc, RwLock},
@@ -176,6 +178,22 @@ impl Registry {
             .map_err(|_| Error::Conflict("Resolver registry is unavailable".into()))?
             .values()
             .map(|entry| entry.handler.descriptor())
+            .collect())
+    }
+    pub(crate) fn lexical_parts(&self) -> Result<Vec<(String, LexicalPart)>> {
+        let resolvers = self
+            .resolvers
+            .read()
+            .map_err(|_| Error::Conflict("Resolver registry is unavailable".into()))?;
+        Ok(resolvers
+            .iter()
+            .flat_map(|(owner, entry)| {
+                entry
+                    .handler
+                    .lexical_parts()
+                    .into_iter()
+                    .map(|part| (owner.clone(), part))
+            })
             .collect())
     }
     pub fn storages(&self) -> Result<Vec<StorageDescriptor>> {

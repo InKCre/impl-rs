@@ -13,7 +13,13 @@ impl<T: Read + Write + Send> Stream for T {}
 const MAX_LINE: usize = 64 * 1024;
 const MAX_RESPONSE: usize = 65 * 1024 * 1024;
 pub fn line(reader: &mut impl BufRead) -> Result<Vec<u8>> {
-    let mut line = vec![];
+    finish_line(reader, Vec::new())
+}
+
+fn finish_line(reader: &mut impl BufRead, mut line: Vec<u8>) -> Result<Vec<u8>> {
+    if line.ends_with(b"\n") {
+        return Ok(line);
+    }
     loop {
         let bytes = reader
             .fill_buf()
@@ -33,6 +39,93 @@ pub fn line(reader: &mut impl BufRead) -> Result<Vec<u8>> {
         reader.consume(count);
         if done {
             return Ok(line);
+        }
+    }
+}
+
+struct LatestSearch {
+    keep: usize,
+    uids: BTreeSet<u32>,
+}
+
+impl LatestSearch {
+    fn read_line(&mut self, reader: &mut impl BufRead) -> Result<Option<Vec<u8>>> {
+        const PREFIX: &[u8] = b"* SEARCH";
+        let mut prefix = Vec::with_capacity(PREFIX.len());
+        while prefix.len() < PREFIX.len() && !prefix.ends_with(b"\n") {
+            let bytes = reader
+                .fill_buf()
+                .map_err(|_| fail("IMAP response read failed"))?;
+            let count = bytes.len().min(PREFIX.len() - prefix.len());
+            if count == 0 {
+                return Err(fail("IMAP connection closed"));
+            }
+            let count = bytes[..count]
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(count, |i| i + 1);
+            prefix.extend_from_slice(&bytes[..count]);
+            reader.consume(count);
+        }
+        if prefix.eq_ignore_ascii_case(PREFIX)
+            && matches!(
+                reader
+                    .fill_buf()
+                    .map_err(|_| fail("IMAP response read failed"))?
+                    .first(),
+                Some(b' ' | b'\r')
+            )
+        {
+            self.read_uids(reader)?;
+            return Ok(None);
+        }
+        finish_line(reader, prefix).map(Some)
+    }
+
+    fn read_uids(&mut self, reader: &mut impl BufRead) -> Result<()> {
+        let mut uid = None::<u32>;
+        let mut cr = false;
+        loop {
+            let bytes = reader
+                .fill_buf()
+                .map_err(|_| fail("IMAP response read failed"))?;
+            if bytes.is_empty() {
+                return Err(fail("IMAP connection closed"));
+            }
+            let count = bytes
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |i| i + 1);
+            for &byte in &bytes[..count] {
+                match byte {
+                    b'\n' if cr => {
+                        reader.consume(count);
+                        return Ok(());
+                    }
+                    b'0'..=b'9' if !cr => {
+                        uid = Some(
+                            uid.unwrap_or(0)
+                                .checked_mul(10)
+                                .and_then(|n| n.checked_add(u32::from(byte - b'0')))
+                                .ok_or_else(|| fail("Invalid IMAP SEARCH UID"))?,
+                        );
+                    }
+                    b' ' | b'\r' if !cr => {
+                        if let Some(n) = uid.take() {
+                            if n == 0 {
+                                return Err(fail("Invalid IMAP SEARCH UID"));
+                            }
+                            self.uids.insert(n);
+                            if self.uids.len() > self.keep {
+                                self.uids.pop_first();
+                            }
+                        }
+                        cr = byte == b'\r';
+                    }
+                    _ => return Err(fail("Invalid IMAP SEARCH response")),
+                }
+            }
+            reader.consume(count);
         }
     }
 }
@@ -145,9 +238,14 @@ impl Session {
         Ok(session)
     }
     pub fn run_command_and_read_response(&mut self, command: impl AsRef<str>) -> Result<Vec<u8>> {
-        self.command(command.as_ref(), None)
+        self.command(command.as_ref(), None, None)
     }
-    fn command(&mut self, command: &str, mut literal: Option<&[u8]>) -> Result<Vec<u8>> {
+    fn command(
+        &mut self,
+        command: &str,
+        mut literal: Option<&[u8]>,
+        mut search: Option<&mut LatestSearch>,
+    ) -> Result<Vec<u8>> {
         if self.poisoned {
             return Err(fail("IMAP session is no longer synchronized"));
         }
@@ -171,7 +269,14 @@ impl Session {
         let mut response = Vec::new();
         let expected = format!("{tag} ");
         loop {
-            let line = line(&mut self.reader)?;
+            let line = if let Some(search) = search.as_deref_mut() {
+                let Some(line) = search.read_line(&mut self.reader)? else {
+                    continue;
+                };
+                line
+            } else {
+                line(&mut self.reader)?
+            };
             if line.starts_with(b"+")
                 && let Some(bytes) = literal.take()
             {
@@ -289,10 +394,25 @@ impl Session {
             self.run_command_and_read_response(format!("UID SEARCH {}", criteria.as_ref()))?;
         Self::search_uids(&raw)
     }
-    pub fn uid_search_utf8_text(&mut self, text: &str) -> Result<BTreeSet<u32>> {
-        let command = format!("UID SEARCH CHARSET UTF-8 TEXT {{{}}}", text.len());
-        let raw = self.command(&command, Some(text.as_bytes()))?;
-        Self::search_uids(&raw)
+    pub fn uid_search_latest_text(&mut self, text: &str, keep: usize) -> Result<Vec<u32>> {
+        let (command, literal) = if text.is_ascii() {
+            (
+                format!("UID SEARCH TEXT {}", super::adapter::quote(text)?),
+                None,
+            )
+        } else {
+            (
+                format!("UID SEARCH CHARSET UTF-8 TEXT {{{}}}", text.len()),
+                Some(text.as_bytes()),
+            )
+        };
+        let mut search = LatestSearch {
+            keep,
+            uids: BTreeSet::new(),
+        };
+        let raw = self.command(&command, literal, Some(&mut search))?;
+        parse(&raw)?;
+        Ok(search.uids.into_iter().rev().collect())
     }
     fn search_uids(raw: &[u8]) -> Result<BTreeSet<u32>> {
         Ok(parse(raw)?

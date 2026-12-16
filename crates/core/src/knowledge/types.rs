@@ -30,6 +30,11 @@ pub struct ResolverDescriptor {
     pub draft: Option<DraftCapability>,
 }
 
+pub struct LexicalPart {
+    pub resolver: String,
+    pub relation: Value,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReadOptions {
@@ -84,6 +89,9 @@ impl From<TextOptions> for ReadOptions {
 #[async_trait]
 pub trait Resolver: Send + Sync {
     fn descriptor(&self) -> ResolverDescriptor;
+    fn lexical_parts(&self) -> Vec<LexicalPart> {
+        Vec::new()
+    }
     fn validate_content(&self, _content: &HydratedContent) -> Result<()> {
         Ok(())
     }

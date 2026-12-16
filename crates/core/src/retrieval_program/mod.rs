@@ -124,7 +124,7 @@ struct Expand {
     #[serde(default)]
     direction: Direction,
     #[serde(default, deserialize_with = "non_null")]
-    #[schemars(with = "BTreeSet<String>")]
+    #[schemars(with = "Vec<String>")]
     relation_contents: Option<BTreeSet<String>>,
     #[serde(default = "twenty")]
     #[schemars(range(min = 1, max = 100))]
@@ -170,6 +170,7 @@ struct Filter {
     #[schemars(with = "i32", range(min = 1))]
     storage: Option<i32>,
     #[serde(default)]
+    #[schemars(with = "Vec<Entity>")]
     exclude: HashSet<Entity>,
     #[serde(default)]
     exclude_from: Vec<String>,
@@ -587,71 +588,76 @@ impl Core {
 
     async fn retrieval_edges(
         &self,
-        node: i32,
+        nodes: &[i32],
         direction: Direction,
         contents: Option<&BTreeSet<String>>,
         disabled: &[&str],
         remaining: usize,
-    ) -> Result<Option<Vec<Edge>>> {
+    ) -> Result<(Vec<Vec<Edge>>, bool)> {
+        if nodes.is_empty() {
+            return Ok((Vec::new(), false));
+        }
         let contents = contents.map(|values| values.iter().map(String::as_str).collect::<Vec<_>>());
-        let rows: Vec<(i32, i32, i32, String)> = sqlx::query_as(
-            "SELECT id, from_, to_, content FROM inkcre.relations
-             WHERE from_ <> to_
-               AND (($2 <> 'in' AND from_ = $1) OR ($2 <> 'out' AND to_ = $1))
-               AND ($3::text[] IS NULL OR content = ANY($3))
-               AND NOT (content = ANY($4::text[]))
-             ORDER BY id LIMIT $5",
+        let mut rows: Vec<(i64, i32, i32, i32, String)> = sqlx::query_as(
+            "SELECT nodes.pos, edge.id, edge.from_, edge.to_, edge.content
+             FROM unnest($1::int[]) WITH ORDINALITY AS nodes(id, pos)
+             CROSS JOIN LATERAL (
+                 SELECT id, from_, to_, content FROM inkcre.relations
+                 WHERE from_ <> to_
+                   AND (($2 <> 'in' AND from_ = nodes.id) OR ($2 <> 'out' AND to_ = nodes.id))
+                   AND ($3::text[] IS NULL OR content = ANY($3))
+                   AND NOT (content = ANY($4::text[]))
+                 ORDER BY id LIMIT $5
+             ) edge
+             ORDER BY nodes.pos, edge.id LIMIT $5",
         )
-        .bind(node)
+        .bind(nodes)
         .bind(direction.as_str())
         .bind(contents)
         .bind(disabled)
         .bind((remaining + 1) as i64)
         .fetch_all(self.pool())
         .await?;
-        // The extra row detects overflow without expanding a partially read node.
-        if rows.len() > remaining {
-            return Ok(None);
+        // A sentinel excludes its whole node and all following nodes.
+        let exhausted = rows.len() > remaining;
+        let complete = if exhausted {
+            let (pos, ..) = rows.pop().expect("edge budget sentinel");
+            rows.truncate(rows.partition_point(|row| row.0 < pos));
+            pos as usize - 1
+        } else {
+            nodes.len()
+        };
+        let mut batch: Vec<Vec<Edge>> = (0..complete).map(|_| Vec::new()).collect();
+        for (pos, relation, from, to, content) in rows {
+            let index = pos as usize - 1;
+            let (neighbor, direction) = if from == nodes[index] {
+                (to, Direction::Out)
+            } else {
+                (from, Direction::In)
+            };
+            batch[index].push(Edge {
+                relation,
+                neighbor,
+                direction,
+                content,
+            });
         }
-        Ok(Some(
-            rows.into_iter()
-                .map(|(relation, from, to, content)| {
-                    let (neighbor, direction) = if from == node {
-                        (to, Direction::Out)
-                    } else {
-                        (from, Direction::In)
-                    };
-                    Edge {
-                        relation,
-                        neighbor,
-                        direction,
-                        content,
-                    }
-                })
-                .collect(),
-        ))
+        Ok((batch, exhausted))
     }
 
     async fn expand(&self, input: &[Item], options: &Expand) -> Result<StepResult> {
         let seeds = self.block_seeds(input, options.seeds_limit).await?;
         let mut neighbors = BTreeMap::new();
-        let mut remaining = options.max_edges;
-        let mut exhausted = false;
-        for (index, &node) in seeds.iter().enumerate() {
-            let Some(edges) = self
-                .retrieval_edges(
-                    node,
-                    options.direction,
-                    options.relation_contents.as_ref(),
-                    &[],
-                    remaining,
-                )
-                .await?
-            else {
-                exhausted = true;
-                break;
-            };
-            remaining -= edges.len();
+        let (batch, exhausted) = self
+            .retrieval_edges(
+                &seeds,
+                options.direction,
+                options.relation_contents.as_ref(),
+                &[],
+                options.max_edges,
+            )
+            .await?;
+        for (index, (&node, edges)) in seeds.iter().zip(batch).enumerate() {
             for edge in edges {
                 if seeds.contains(&edge.neighbor) {
                     continue;

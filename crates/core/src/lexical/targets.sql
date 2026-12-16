@@ -1,17 +1,20 @@
 , hits AS (
     SELECT candidates.*, row_number() OVER (ORDER BY class DESC, terms DESC, id) AS pos
     FROM candidates
+), parts AS (
+    SELECT * FROM jsonb_to_recordset($7::jsonb) AS part(owner text, resolver text, relation jsonb)
 ), claims AS (
     SELECT hits.id, owner.id AS target
     FROM hits
     JOIN inkcre.relations edge ON edge.to_ = hits.id
     JOIN inkcre.blocks owner ON owner.id = edge.from_
     WHERE edge.content = 'core.representation.original'
-       OR (owner.resolver = 'extensions.mail.email.v1'
-           AND hits.resolver IN ('core.text.v1', 'core.html.v1',
-                                 'extensions.mail.newsletter_text.v1', 'extensions.mail.newsletter_html.v1')
-           AND CASE WHEN pg_input_is_valid(edge.content, 'jsonb')
-                    THEN edge.content::jsonb @> '{"role":"body"}'::jsonb ELSE false END)
+       OR EXISTS (
+           SELECT 1 FROM parts
+           WHERE parts.owner = owner.resolver AND parts.resolver = hits.resolver
+             AND CASE WHEN pg_input_is_valid(edge.content, 'jsonb')
+                      THEN edge.content::jsonb @> parts.relation ELSE false END
+       )
 ), unique_claims AS (
     SELECT id, min(target) AS target
     FROM claims GROUP BY id HAVING min(target) = max(target)

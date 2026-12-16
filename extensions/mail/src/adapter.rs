@@ -216,12 +216,7 @@ impl Adapter {
             .try_into()
             .map_err(|_| fail("Mailbox is unavailable within this Source"))?;
         let (mailbox, validity): (Mailbox, u32) = selected;
-        let matches = if query.is_ascii() {
-            self.session.uid_search(format!("TEXT {}", quote(query)?))?
-        } else {
-            self.session.uid_search_utf8_text(query)?
-        };
-        let uids: Vec<_> = matches.into_iter().rev().take(limit + 1).collect();
+        let uids = self.session.uid_search_latest_text(query, limit + 1)?;
         let requested = &uids[..uids.len().min(limit)];
         let mut hits = Vec::new();
         if !requested.is_empty() {

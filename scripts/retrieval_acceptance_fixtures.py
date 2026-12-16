@@ -8,6 +8,8 @@ import shutil
 from socketserver import StreamRequestHandler, ThreadingTCPServer
 from threading import Thread
 
+WIDE_SEARCH_UID = 110999
+
 
 @contextmanager
 def serving(server):
@@ -55,6 +57,13 @@ class MailHandler(StreamRequestHandler):
                 status = b"OK [READ-ONLY] selected"
             elif command == b'UID SEARCH TEXT "fixture search"':
                 self.write(b"* SEARCH 1 2\r\n")
+            elif command == b'UID SEARCH TEXT "wide match"':
+                # Put the largest UID first so retaining only the tail would be wrong.
+                uids = [WIDE_SEARCH_UID, *range(100000, WIDE_SEARCH_UID)]
+                reply = b"* SEARCH " + b" ".join(str(uid).encode() for uid in uids) + b"\r\n"
+                assert len(reply) > 64 * 1024
+                for offset in range(0, len(reply), 4096):
+                    self.write(reply[offset:offset + 4096])
             elif command == b"UID SEARCH CHARSET UTF-8 TEXT {6}":
                 self.write(b"+ send UTF-8 search text\r\n")
                 if self.rfile.readline() == "郵件\r\n".encode():
@@ -63,9 +72,13 @@ class MailHandler(StreamRequestHandler):
                     status = b"BAD unexpected literal"
             elif command.startswith(b'UID SEARCH TEXT "fail"'):
                 status = b"NO forced search failure"
-            elif command == b"UID FETCH 2 (UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM)]<0.4096> INTERNALDATE)":
+            elif command in {
+                b"UID FETCH " + str(uid).encode() + b" (UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM)]<0.4096> INTERNALDATE)"
+                for uid in (2, WIDE_SEARCH_UID)
+            }:
+                uid = command.split(b" ", 3)[2]
                 header = b"Subject: Match in Mail\r\nFrom: Reader <reader@example.org>\r\n\r\n"
-                prefix = (b'* 1 FETCH (UID 2 INTERNALDATE "12-Dec-2026 10:00:00 +0000" '
+                prefix = (b'* 1 FETCH (UID ' + uid + b' INTERNALDATE "12-Dec-2026 10:00:00 +0000" '
                           b'BODY[HEADER.FIELDS (SUBJECT FROM)]<0> ')
                 self.write(prefix + b"{" + str(len(header)).encode() + b"}\r\n" + header + b")\r\n")
             elif command == b"LOGOUT":

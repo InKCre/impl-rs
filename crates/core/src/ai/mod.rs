@@ -317,6 +317,18 @@ impl Ai {
         tools: &[FunctionTool],
         choice: Option<&ToolChoice>,
     ) -> Result<AssistantMessage> {
+        self.chat_with_dispatch(model, messages, tools, choice, || {})
+            .await
+    }
+
+    pub(crate) async fn chat_with_dispatch(
+        &self,
+        model: i64,
+        messages: &[Message],
+        tools: &[FunctionTool],
+        choice: Option<&ToolChoice>,
+        on_dispatch: impl FnOnce() + Send,
+    ) -> Result<AssistantMessage> {
         let operation = self
             .core
             .client_operation("ai.chat", ai_attributes("chat", model));
@@ -326,6 +338,7 @@ impl Ai {
                 let requirement = types::chat_requirement(messages, tools, choice)?;
                 let (row, adapter) = self.target(model, &requirement).await?;
                 record_model(&observation, &row);
+                on_dispatch();
                 let (response, usage) = adapter
                     .chat_with_usage(&row.config, &row.native_model_id, messages, tools, choice)
                     .await?;

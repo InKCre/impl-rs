@@ -15,7 +15,9 @@ from urllib.request import Request, urlopen
 import uuid
 
 from acceptance import Journey, ROOT
-from retrieval_acceptance_fixtures import MailServer, ModelServer, install_mail_manifest, serving
+from retrieval_acceptance_fixtures import (
+    WIDE_SEARCH_UID, MailServer, ModelServer, install_mail_manifest, serving,
+)
 
 
 CORPUS = ROOT / "docs/_shared/contracts/retrieval-program.corpus.json"
@@ -96,8 +98,11 @@ class RetrievalJourney(Journey):
         return result.stdout.strip()
 
     def make_text(self, text):
+        return self.make_block("core.text.v1", text)
+
+    def make_block(self, resolver, content):
         block = self.request("POST", "/api/v1/blocks",
-                             {"resolver": "core.text.v1", "content": text}, expected=201)
+                             {"resolver": resolver, "content": content}, expected=201)
         self.blocks.append(block["id"])
         return block["id"]
 
@@ -135,7 +140,29 @@ class RetrievalJourney(Journey):
                 raise RuntimeError(f"非法程序返回 HTTP {error.code}，预期 422") from None
             compare(json.load(error), {"error": {"code": code}}, "error_response")
 
-    def check_mcp(self, program, expected, model_server, mail_server):
+    def check_duplicate_members(self, refs):
+        alpha, beta, isolated = (refs[f"block:{name}"] for name in ("alpha", "beta", "isolated"))
+        program = {"version": 1, "output": "f", "steps": [
+            {"id": "s", "op": "seed", "entities": [alpha]},
+            {"id": "p", "op": "propagate", "from": "s", "direction": "out",
+             "depth": 1, "relation_contents": ["links"]},
+            {"id": "e", "op": "expand", "from": "p", "direction": "out",
+             "relation_contents": ["links"]},
+            {"id": "f", "op": "filter", "from": "e", "exclude": [isolated], "exclude_from": ["s"]},
+        ]}
+        expected = self.request("POST", PROGRAMS, {"program": program})
+        compare(expected, {"status": "found", "items": [{
+            "entity": refs["block:delta"], "reasons": [{"kind": "structure", "from": beta}],
+        }]}, "http.program.set_membership")
+        for step in program["steps"]:
+            for field in ("relation_contents", "exclude", "exclude_from"):
+                if field in step:
+                    step[field] *= 2
+        assert self.request("POST", PROGRAMS, {"program": program}) == expected
+        self.observations.append("HTTP、MCP 与 Agent 接受重复的关系筛选和排除成员")
+        return program, expected
+
+    def check_mcp(self, program, expected, duplicate, model_server, mail_server):
         pat = str(uuid.uuid4())
         sink = self.request("POST", "/api/v1/sinks", {"type": "core.mcp.v1", "config": {"pat": pat}},
                             expected=201)
@@ -166,6 +193,11 @@ class RetrievalJourney(Journey):
                     f"mcp.annotations.{name}")
         executed = rpc("tools/call", {"name": "run_retrieval_program", "arguments": {"program": program}})
         compare(executed["structuredContent"], expected, "mcp.program")
+        duplicate_program, duplicate_expected = duplicate
+        repeated = rpc("tools/call", {
+            "name": "run_retrieval_program", "arguments": {"program": duplicate_program},
+        })
+        compare(repeated["structuredContent"], duplicate_expected, "mcp.program.set_membership")
         text = str(uuid.uuid4())
         filters = {"resolver": {"eq": "core.text.v1"}}
         arguments = {"query": text, "features": ["lexical"], "filters": filters}
@@ -185,6 +217,7 @@ class RetrievalJourney(Journey):
             "null_filter": {**arguments, "filters": {"resolver": None}},
             "null_option": {**arguments, "include_info_base": None},
             "blank_condition": {"filters": {"resolver": {"eq": "  "}}},
+            "blank_feature_condition": {**arguments, "filters": {"resolver": {"eq": "  "}}},
         }
         for case, invalid in invalid_queries.items():
             compare(query(invalid, expect_error=True), {"error": {"code": "invalid_arguments"}},
@@ -244,6 +277,7 @@ class RetrievalJourney(Journey):
         compare(model_server.embeddings[-1], [text], "mcp.query.trimmed_embedding_input")
         self.observations.append("MCP 严格校验、词法空覆盖、读取目标归并、过滤后语义与词法融合")
         self.check_sources(query, target, mail_server)
+        self.check_mail_lexical(query)
         model_server.fail_embeddings = True
         failed = {"feature": "semantic", "code": "failed", "message": "Feature retrieval failed"}
         compare(query(semantic), {"results": [], "errors": [failed]}, "mcp.query.all_failed")
@@ -255,11 +289,14 @@ class RetrievalJourney(Journey):
         model_server.fail_embeddings = False
         self.check_agent(model_server, "successful retrieval", {
             "program": ("run_retrieval_program", {"program": program}, expected),
+            "duplicate": ("run_retrieval_program", {"program": duplicate_program}, duplicate_expected),
             "grouped": ("retrieve", grouped, {"status": "found", "items": target_items}),
             "fused": ("retrieve", combined, {"status": "found", "items": fused}),
             "empty": ("retrieve", {**grouped, "query": str(uuid.uuid4())},
                       {"status": "not_found", "items": []}),
             "invalid": ("retrieve", {**grouped, "features": None}, {"error": "invalid_arguments"}),
+            "blank": ("retrieve", {**grouped, "filters": {"resolver": {"eq": "  "}}},
+                      {"error": "invalid_arguments"}),
         })
         self.observations.append("MCP 和 Agent 特征错误隔离，Agent 实际执行两种检索工具")
 
@@ -345,12 +382,35 @@ class RetrievalJourney(Journey):
         compare(unicode_query, {"results": [], "errors": [], "source_results": [
             {"source": f"block:{anchor}", "scope": "INBOX", "coverage": "complete", "hits": []},
         ]}, "mcp.source.utf8")
+        wide = query({**arguments, "query": "wide match", "source_scopes": [{"block": anchor}]})
+        compare(wide, {"results": [], "errors": [], "source_results": [
+            {"source": f"block:{anchor}", "scope": "INBOX", "coverage": "partial", "hits": [{
+                "locator": {"mailbox": "INBOX", "uid_validity": 73, "uid": WIDE_SEARCH_UID},
+            }]},
+        ]}, "mcp.source.search_line_over_64_kib")
         if not any(c.startswith(b"EXAMINE ") for c in server.commands) or any(
             c.startswith((b"SELECT ", b"UID STORE ")) for c in server.commands
         ):
             raise RuntimeError("实时 IMAP 检索未保持只读")
         compare(self.business_snapshot(), before, "mcp.source.read_only")
-        self.observations.append("MCP 仅 Source 查询经 Mail 扩展执行真实环回 IMAP，校验定位符及失败状态")
+        self.observations.append("环回 Mail Source 只读查询、UTF-8 与超过 64 KiB 的 SEARCH 返回最新 UID")
+
+    def check_mail_lexical(self, query):
+        marker = str(uuid.uuid4())
+        owner = self.make_block("extensions.mail.email.v1", "{}")
+        first, second, attachment = (self.make_text(marker) for _ in range(3))
+        for body in (first, second):
+            self.make_relation(owner, body, '{"role":"body"}')
+        self.make_relation(owner, attachment, '{"role":"attachment"}')
+        self.index_lexical()
+        compare(query({"query": marker, "features": ["lexical"], "limit": 2}), {"errors": [], "results": [
+            {"entity": f"block:{owner}", "score": 1 / 61, "reasons": [
+                {"kind": "feature", "rank": 1, "evidence": {"entity": f"block:{body}"}}
+                for body in (first, second)
+            ]},
+            {"entity": f"block:{attachment}", "score": 1 / 62},
+        ]}, "mcp.query.registered_mail_parts")
+        self.observations.append("注册 Mail resolver 声明的正文先归并再排目标，附件保留独立名次")
 
     def check_agent(self, server, query, calls):
         if self.agent is None:
@@ -399,7 +459,32 @@ class RetrievalJourney(Journey):
         compare(result["items"], scenario["assert"]["items"], "decision.invalid.rules_result")
         compare(result["steps"][-1], {"decision": "rules_fallback", "model_calls": 1, "deterministic": True},
                 "decision.invalid")
+        first, second, good = (self.make_text(name) for name in ("First seed", "Second seed", "Good candidate"))
+        unreadable = self.request("POST", "/blocks", {
+            "resolver": "fixture.unregistered.v1", "content": "Unreadable label",
+        }, expected=201)["id"]
+        self.blocks.append(unreadable)
+        self.make_relation(first, unreadable, "fixture")
+        self.make_relation(second, good, "fixture")
+        server.decision = {"weights": [], "stop": True}
+        before = len(server.decisions)
+        result = self.request("POST", PROGRAMS, {"program": {
+            "version": 1, "output": "p", "steps": [
+                {"id": "s", "op": "seed", "entities": [f"block:{first}", f"block:{second}"]},
+                {"id": "p", "op": "propagate", "from": "s", "decision": "model", "query": "fixture",
+                 "max_model_calls": 1, "direction": "out", "depth": 1},
+            ],
+        }})
+        compare(result, {"items": [{"entity": f"block:{unreadable}", "score": 0.5}]},
+                "decision.preparation_failure.rules")
+        compare(result["steps"][-1], {"decision": "rules_fallback", "model_calls": 1, "deterministic": False},
+                "decision.preparation_failure.budget")
+        assert len(server.decisions) == before + 1
+        message = server.decisions[-1]["messages"][-1]["content"][0]["text"]
+        compare(json.loads(message)["node"], {"entity": f"block:{second}"},
+                "decision.preparation_failure.next_node")
         self.observations.append("模型已配置零调用、有效 stop、非法结果和调用预算回退")
+        self.observations.append("候选标签读取失败按规则回退，下一节点仍可使用唯一调用配额")
 
     def check_propagation_bounds(self, server):
         parent, near, far = (self.make_text(f"Fanout {name}") for name in ("parent", "near", "far"))
@@ -454,6 +539,79 @@ class RetrievalJourney(Journey):
         compare(self.business_snapshot(), before, "retrieval.no_projection_repair")
         self.observations.append("17 条可用边的分母、预算触顶、重复边相似度与业务表只读")
 
+    def check_underflow(self):
+        first, second, last = (self.make_text(f"Underflow {name}") for name in ("A", "B", "C"))
+        earliest = self.make_relation(first, second, "tiny")
+        self.make_relation(first, second, "tiny")
+        tail = self.make_relation(second, last, "links")
+        result = self.request("POST", PROGRAMS, {"program": {
+            "version": 1, "output": "p", "steps": [
+                {"id": "s", "op": "seed", "entities": [f"block:{first}"]},
+                {"id": "p", "op": "propagate", "from": "s", "depth": 2,
+                 "direction": "out", "min_activation": 0, "relation_weights": {"tiny": 2e-323}},
+            ],
+        }})
+        item = next(row for row in result["items"] if row["entity"] == f"block:{last}")
+        assert item["score"] == 5e-324 and item["reasons"] == [{
+            "kind": "propagation", "seed": f"block:{first}",
+            "blocks": [f"block:{id_}" for id_ in (first, second, last)],
+            "relations": [f"relation:{id_}" for id_ in (earliest, tail)], "contribution": 0.0,
+        }], item
+        self.observations.append("正激活保留贡献下溢为零的最先传播路径")
+
+    def check_frontier_queries(self):
+        marker = f"sparse frontier {uuid.uuid4()}"
+        try:
+            output = self.sql("""
+                WITH endpoints AS (
+                    INSERT INTO inkcre.blocks(resolver, content)
+                    VALUES ('core.text.v1', :'marker' || ' root'), ('core.text.v1', :'marker' || ' sink')
+                    RETURNING id, content
+                ), frontier AS (
+                    INSERT INTO inkcre.blocks(resolver, content)
+                    SELECT 'core.text.v1', :'marker' FROM generate_series(1, 997)
+                    RETURNING id
+                ), outgoing AS (
+                    INSERT INTO inkcre.relations(from_, to_, content)
+                    SELECT endpoints.id, frontier.id, 'fixture'
+                    FROM endpoints CROSS JOIN frontier WHERE endpoints.content = :'marker' || ' root'
+                    RETURNING id
+                ), sparse AS (
+                    INSERT INTO inkcre.relations(from_, to_, content)
+                    SELECT frontier.id, endpoints.id, 'fixture'
+                    FROM endpoints CROSS JOIN (SELECT id FROM frontier ORDER BY id LIMIT 66) frontier
+                    WHERE endpoints.content = :'marker' || ' sink' RETURNING id
+                )
+                SELECT id FROM endpoints ORDER BY id;
+            """, marker=marker)
+            root, sink = output.splitlines()
+            logfile = self.directory / "app.log"
+            with logfile.open("rb") as log:
+                log.seek(0, 2)
+                result = self.request("POST", PROGRAMS, {"program": {
+                    "version": 1, "output": "p", "steps": [
+                        {"id": "s", "op": "seed", "entities": [f"block:{root}"]},
+                        {"id": "p", "op": "propagate", "from": "s", "direction": "out", "depth": 2,
+                         "query": "sparse frontier", "similarity": True, "min_activation": 0,
+                         "max_expansions": 1000, "max_edges": 1063, "limit": 1},
+                    ],
+                }})
+                log_tail = log.read()
+            compare(result, {"status": "found", "items": [{"entity": f"block:{sink}", "score": 66 / (4 * 997)}]},
+                    "propagation.sparse_frontier")
+            compare(result["steps"][-1], {"similarity_missing": 1063}, "propagation.sparse_missing")
+            edge_queries = log_tail.count(b"SELECT nodes.pos, edge.id, edge.from_, edge.to_")
+            projection_queries = log_tail.count(b"SELECT r.id, 1 - (e.embedding")
+            assert (edge_queries, projection_queries) == (33, 4), (edge_queries, projection_queries)
+            self.observations.append(f"近千节点稀疏前沿执行 {edge_queries} 次边查询、{projection_queries} 次相似度查询")
+        finally:
+            self.sql("""
+                DELETE FROM inkcre.relations WHERE from_ IN (
+                    SELECT id FROM inkcre.blocks WHERE content IN (:'marker', :'marker' || ' root')
+                );
+                DELETE FROM inkcre.blocks WHERE content IN (:'marker', :'marker' || ' root', :'marker' || ' sink');
+            """, marker=marker)
+
     def index_lexical(self):
         job = self.request("POST", "/api/v1/jobs", {
             "type": "core.feature_retrieval.lexical.maintain.v1", "parameters": {},
@@ -490,6 +648,7 @@ class RetrievalJourney(Journey):
     def run(self):
         self.admit()
         self.env.pop("INKCRE_NO_WORKER", None)
+        self.env["RUST_LOG"] = "warn,sqlx::query=debug"
         self.env["INKCRE_EXTENSION_MANIFESTS"] = str(install_mail_manifest(
             self.directory, self.args.mail_binary,
         ))
@@ -513,11 +672,18 @@ class RetrievalJourney(Journey):
                 raise RuntimeError(f"{scenario['name']}: {error}") from None
             self.observations.append(scenario["name"])
         self.reject_program({"steps": [], "output": 1}, "invalid_arguments")
+        self.reject_program({"version": 1, "output": "f", "steps": [
+            {"id": "f", "op": "feature", "query": "test", "features": ["lexical"],
+             "filters": {"resolver": {"eq": "  "}}},
+        ]}, "invalid_arguments")
         weighted = next(s for s in scenarios if s["name"] == "relation_weights_and_seed_rank")
+        duplicate = self.check_duplicate_members(refs)
+        self.check_underflow()
         with serving(ModelServer()) as model_server, serving(MailServer()) as mail_server:
-            self.check_mcp(weighted["program"], weighted["assert"], model_server, mail_server)
+            self.check_mcp(weighted["program"], weighted["assert"], duplicate, model_server, mail_server)
             self.check_decisions(model_server, scenarios)
             self.check_propagation_bounds(model_server)
+            self.check_frontier_queries()
 
     def cleanup(self):
         errors = []

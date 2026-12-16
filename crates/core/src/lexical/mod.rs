@@ -275,6 +275,17 @@ impl Core {
                 .collect());
         }
         let query = request.query.trim();
+        let parts: Vec<_> = self
+            .knowledge()
+            .registry()
+            .lexical_parts()?
+            .into_iter()
+            .map(|(owner, part)| {
+                serde_json::json!({
+                    "owner": owner, "resolver": part.resolver, "relation": part.relation,
+                })
+            })
+            .collect();
         let rows: Vec<RankedTarget> = sqlx::query_as(concat!(
             include_str!("search.sql"),
             include_str!("targets.sql")
@@ -285,6 +296,7 @@ impl Core {
         .bind(None::<i32>)
         .bind(request.limit)
         .bind(crate::retrieval_program::MAX_REASONS as i64)
+        .bind(sqlx::types::Json(parts))
         .fetch_all(self.pool())
         .await?;
         let mut targets: Vec<LexicalTarget> = Vec::new();
