@@ -30,9 +30,9 @@ pub(super) struct Propagation {
     #[serde(default = "two")]
     #[schemars(range(min = 1, max = 3))]
     depth: usize,
-    #[serde(default = "half")]
+    #[serde(default = "half", deserialize_with = "super::deserialize_step_numbers")]
     decay: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::deserialize_step_numbers")]
     relation_weights: HashMap<String, f64>,
     relation_contents: Option<BTreeSet<String>>,
     #[serde(default)]
@@ -43,7 +43,10 @@ pub(super) struct Propagation {
     #[serde(default = "two_hundred")]
     #[schemars(range(min = 1, max = 1000))]
     max_expansions: usize,
-    #[serde(default = "epsilon")]
+    #[serde(
+        default = "epsilon",
+        deserialize_with = "super::deserialize_step_numbers"
+    )]
     min_activation: f64,
     query: Option<String>,
     #[serde(default)]
@@ -198,20 +201,21 @@ impl Core {
             })
             .collect();
         let wants_model = matches!(options.decision, Decision::Model);
-        let mut stats = Stats {
-            decision: DecisionUsed::Rules,
-            model_calls: 0,
-            similarity_missing: options.similarity.then_some(0),
-            used_model: false,
-        };
         let model = if wants_model {
             self.retrieval_decision_model().await
         } else {
             None
         };
-        if wants_model && model.is_none() {
-            stats.decision = DecisionUsed::RulesFallback;
-        }
+        let mut stats = Stats {
+            decision: match (wants_model, model.is_some()) {
+                (false, _) => DecisionUsed::Rules,
+                (true, true) => DecisionUsed::Model,
+                (true, false) => DecisionUsed::RulesFallback,
+            },
+            model_calls: 0,
+            similarity_missing: options.similarity.then_some(0),
+            used_model: false,
+        };
         let query = options.query.as_deref().unwrap_or_default();
         let mut similarity = None;
         let mut similarity_attempted = false;
@@ -251,13 +255,9 @@ impl Core {
                     } else {
                         None
                     };
-                    if wants_model {
-                        stats.used_model |= decision.is_some();
-                        if decision.is_none() {
-                            stats.decision = DecisionUsed::RulesFallback;
-                        } else if !matches!(stats.decision, DecisionUsed::RulesFallback) {
-                            stats.decision = DecisionUsed::Model;
-                        }
+                    stats.used_model |= decision.is_some();
+                    if wants_model && decision.is_none() {
+                        stats.decision = DecisionUsed::RulesFallback;
                     }
                     if !decision.as_ref().is_some_and(|d| d.stop) {
                         if options.similarity && !similarity_attempted {

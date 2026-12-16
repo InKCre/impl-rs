@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub use feature::{Feature, FeatureQuery};
 use propagation::Propagation;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
 use crate::{Core, Direction, Error, Result};
 
@@ -131,8 +131,9 @@ struct Expand {
 #[serde(deny_unknown_fields)]
 struct Fuse {
     inputs: Vec<String>,
-    #[serde(default = "sixty")]
+    #[serde(default = "sixty", deserialize_with = "deserialize_step_numbers")]
     k: f64,
+    #[serde(default, deserialize_with = "deserialize_step_numbers")]
     weights: Option<Vec<f64>>,
     #[serde(default = "twenty")]
     #[schemars(range(min = 1, max = 100))]
@@ -170,6 +171,17 @@ fn twenty() -> usize {
 }
 fn sixty() -> f64 {
     60.0
+}
+
+// Tagged, flattened steps buffer input. Recover serde_json's arbitrary-precision
+// number representation before decoding fields that contain decimal numbers.
+fn deserialize_step_numbers<'de, D, T>(input: D) -> std::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(input)?;
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
 fn invalid(message: &str) -> Error {

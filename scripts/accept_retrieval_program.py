@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -17,7 +18,7 @@ from acceptance import Journey, ROOT
 
 
 CORPUS = ROOT / "docs/_shared/contracts/retrieval-program.corpus.json"
-PROGRAMS = "/api/v1/retrieval/programs"
+PROGRAMS = "/retrieval/programs"
 
 
 def replace_refs(value, refs):
@@ -106,7 +107,7 @@ class RetrievalJourney(Journey):
         self.sink = sink["id"]
         self.request("POST", f"/api/v1/sinks/{self.sink}/enable")
 
-        def rpc(method, params=None):
+        def rpc(method, params=None, *, expect_error=False):
             request = Request(
                 f"{self.base}/sinks/{self.sink}/mcp",
                 data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
@@ -114,9 +115,13 @@ class RetrievalJourney(Journey):
             )
             with urlopen(request, timeout=40) as response:
                 result = json.load(response)["result"]
-            if result.get("isError"):
-                raise RuntimeError(f"MCP {method} 执行失败")
+            if bool(result.get("isError")) != expect_error:
+                raise RuntimeError(f"MCP {method} 返回非预期执行状态")
             return result
+
+        def query(arguments, *, expect_error=False):
+            return rpc("tools/call", {"name": "query", "arguments": arguments},
+                       expect_error=expect_error)["structuredContent"]
 
         tools = {tool["name"]: tool for tool in rpc("tools/list")["tools"]}
         if "features" not in tools["query"]["inputSchema"]["properties"] or "modes" in tools["query"]["inputSchema"]["properties"]:
@@ -125,14 +130,49 @@ class RetrievalJourney(Journey):
             raise RuntimeError("MCP 检索程序缺少只读声明")
         executed = rpc("tools/call", {"name": "run_retrieval_program", "arguments": {"program": program}})
         compare(executed["structuredContent"], expected, "mcp.program")
-        query = rpc("tools/call", {"name": "query", "arguments": {
-            "query": str(uuid.uuid4()), "features": ["lexical"], "filters": {"resolver": {"eq": "core.text.v1"}},
-        }})
-        compare(query["structuredContent"], {"results": [], "errors": []}, "mcp.query")
-        coverage = query["structuredContent"].get("lexical_index_coverage")
+        text = str(uuid.uuid4())
+        filters = {"resolver": {"eq": "core.text.v1"}}
+        invalid = query({"query": text, "modes": ["lexical"]}, expect_error=True)
+        compare(invalid, {"error": {"code": "invalid_arguments"}}, "mcp.query.modes")
+        invalid = query({"query": text}, expect_error=True)
+        compare(invalid, {"error": {"code": "invalid_arguments"}}, "mcp.query.missing_features")
+        arguments = {"query": text, "features": ["lexical"], "filters": filters}
+        empty = query(arguments)
+        compare(empty, {"results": [], "errors": []}, "mcp.query.empty")
+        coverage = empty.get("lexical_index_coverage")
         if not isinstance(coverage, dict) or not all(isinstance(coverage.get(k), bool) for k in ("missing", "stale")):
             raise RuntimeError("MCP 空词法查询缺少覆盖信息")
-        self.observations.append("MCP 工具声明、程序执行及空词法查询覆盖")
+        block = self.request("POST", "/api/v1/blocks",
+                             {"resolver": "core.text.v1", "content": text}, expected=201)
+        self.blocks.append(block["id"])
+        entity = f"block:{block['id']}"
+        self.index_lexical()
+        result = query(arguments)
+        compare(result, {"errors": [], "results": [{
+            "entity": entity, "score": 1 / 61, "reasons": [{
+                "kind": "feature", "feature": "lexical", "rank": 1,
+                "evidence": {"entity": entity},
+            }],
+        }]}, "mcp.query.match")
+        if not result["results"][0]["reasons"][0]["evidence"].get("kind"):
+            raise RuntimeError("MCP 词法命中缺少表示类型")
+        self.observations.append("MCP 工具声明、程序执行、参数拒绝、词法命中和空结果覆盖")
+
+    def index_lexical(self):
+        job = self.request("POST", "/api/v1/jobs", {
+            "type": "core.feature_retrieval.lexical.maintain.v1", "parameters": {},
+        }, expected=201)
+        self.jobs.append(job["id"])
+        path = f"/api/v1/jobs/{job['id']}"
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            saved = self.request("GET", path)
+            if saved["status"] not in ("pending", "running"):
+                if saved["status"] == "finished" and saved["state"]["indexed"] >= 1:
+                    return
+                raise RuntimeError("词法维护未写入投影")
+            time.sleep(0.1)
+        raise RuntimeError("等待词法维护超时")
 
     def check_discovery(self):
         document = self.request("GET", "/openapi.json", token=False)
@@ -148,6 +188,7 @@ class RetrievalJourney(Journey):
 
     def run(self):
         self.admit()
+        self.env.pop("INKCRE_NO_WORKER", None)
         self.start()
         self.check_discovery()
         corpus = json.loads(CORPUS.read_text())
@@ -164,12 +205,16 @@ class RetrievalJourney(Journey):
             except RuntimeError as error:
                 raise RuntimeError(f"{scenario['name']}: {error}") from None
             self.observations.append(scenario["name"])
-        self.check_mcp(scenarios[0]["program"], scenarios[0]["assert"])
+        self.reject_program({"steps": [], "output": 1}, "invalid_arguments")
+        weighted = next(s for s in scenarios if s["name"] == "relation_weights_and_seed_rank")
+        self.check_mcp(weighted["program"], weighted["assert"])
 
     def cleanup(self):
         try:
             if self.sink is not None:
-                self.request("DELETE", f"/api/v1/sinks/{self.sink}", expected=204)
+                path = f"/api/v1/sinks/{self.sink}"
+                self.request("POST", f"{path}/disable")
+                self.request("DELETE", path, expected=204)
         finally:
             super().cleanup()
 

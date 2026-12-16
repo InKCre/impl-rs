@@ -13,11 +13,13 @@ use crate::{
     routes::AppState,
 };
 
+const PROGRAMS_PATH: &str = "/retrieval/programs";
+
 pub fn inbounds() -> Vec<HttpCapability> {
     [
         (lexical::CAPABILITY, "/lexical-retrieval"),
         (semantic::CAPABILITY, "/semantic-retrieval"),
-        (retrieval_program::CAPABILITY, "/retrieval/programs"),
+        (retrieval_program::CAPABILITY, PROGRAMS_PATH),
     ]
     .into_iter()
     .map(|(id, path)| HttpCapability {
@@ -32,7 +34,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/retrieval/lexical", post(retrieve_lexical))
         .route("/retrieval/semantic", post(retrieve_semantic))
-        .route("/retrieval/programs", post(run_program))
+        .route(PROGRAMS_PATH, post(run_program))
 }
 
 async fn run_program(
