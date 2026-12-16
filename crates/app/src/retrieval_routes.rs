@@ -17,6 +17,7 @@ pub fn inbounds() -> Vec<HttpCapability> {
     [
         (lexical::CAPABILITY, "/lexical-retrieval"),
         (semantic::CAPABILITY, "/semantic-retrieval"),
+        (retrieval_program::CAPABILITY, "/retrieval/programs"),
     ]
     .into_iter()
     .map(|(id, path)| HttpCapability {

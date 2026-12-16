@@ -398,7 +398,7 @@ struct Edge {
 impl Core {
     pub async fn run_retrieval_program(&self, program: Program) -> Result<ProgramResult> {
         program.validate()?;
-        let mut outputs = HashMap::new();
+        let mut outputs = HashMap::<String, Vec<Item>>::new();
         let mut steps = Vec::with_capacity(program.steps.len());
         let mut deterministic = true;
         for step in program.steps {

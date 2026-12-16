@@ -134,9 +134,19 @@ class RetrievalJourney(Journey):
             raise RuntimeError("MCP 空词法查询缺少覆盖信息")
         self.observations.append("MCP 工具声明、程序执行及空词法查询覆盖")
 
+    def check_discovery(self):
+        document = self.request("GET", "/openapi.json", token=False)
+        responses = document["paths"]["/retrieval/programs"]["post"]["responses"]
+        if not all("application/json" in responses[status]["content"] for status in ("200", "422")):
+            raise RuntimeError("OpenAPI 缺少检索程序响应合同")
+        tool = self.request("GET", "/api/v1/agent-tools/run_retrieval_program")
+        compare(tool, {"id": "run_retrieval_program"}, "agent.program_tool")
+        self.observations.append("HTTP OpenAPI 与 Agent 工具发现")
+
     def run(self):
         self.admit()
         self.start()
+        self.check_discovery()
         corpus = json.loads(CORPUS.read_text())
         refs = self.build_graph(corpus["topology"])
         scenarios = replace_refs(corpus["scenarios"], refs)
