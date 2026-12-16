@@ -22,23 +22,26 @@ pub struct Adapter {
 }
 impl Adapter {
     pub fn connect(parameters: &Parameters) -> Result<Self> {
+        Self::connect_with_timeout(parameters, Duration::from_secs(15), Duration::from_secs(30))
+    }
+    pub(crate) fn connect_with_timeout(
+        parameters: &Parameters,
+        connect_timeout: Duration,
+        io_timeout: Duration,
+    ) -> Result<Self> {
         let addresses = (parameters.host.as_str(), parameters.port)
             .to_socket_addrs()
             .map_err(remote)?;
         let mut socket = None;
         for address in addresses {
-            if let Ok(stream) = TcpStream::connect_timeout(&address, Duration::from_secs(15)) {
+            if let Ok(stream) = TcpStream::connect_timeout(&address, connect_timeout) {
                 socket = Some(stream);
                 break;
             }
         }
         let mut socket = socket.ok_or_else(|| fail("Cannot connect to Mail server"))?;
-        socket
-            .set_read_timeout(Some(Duration::from_secs(30)))
-            .map_err(remote)?;
-        socket
-            .set_write_timeout(Some(Duration::from_secs(30)))
-            .map_err(remote)?;
+        socket.set_read_timeout(Some(io_timeout)).map_err(remote)?;
+        socket.set_write_timeout(Some(io_timeout)).map_err(remote)?;
         let starttls = parameters.security == Security::Starttls;
         if starttls {
             let mut reader = BufReader::new(&mut socket);
@@ -118,10 +121,24 @@ impl Adapter {
         })
     }
     pub fn discover(&mut self, excluded: &Exclusions) -> Result<Vec<(Mailbox, u32)>> {
+        self.discover_matching(excluded, None)
+    }
+    fn discover_matching(
+        &mut self,
+        excluded: &Exclusions,
+        mailbox: Option<&str>,
+    ) -> Result<Vec<(Mailbox, u32)>> {
         let names = self.session.list()?;
         let mut mailboxes = vec![];
         for name in names.iter() {
             let rendered = decode_mailbox(name.name())?;
+            if mailbox.is_some_and(|mailbox| {
+                mailbox != rendered
+                    && !(mailbox.eq_ignore_ascii_case("INBOX")
+                        && rendered.eq_ignore_ascii_case("INBOX"))
+            }) {
+                continue;
+            }
             let attrs: Vec<String> = name
                 .attributes()
                 .iter()
@@ -183,6 +200,81 @@ impl Adapter {
             ));
         }
         Ok(mailboxes)
+    }
+    pub(crate) fn search(
+        &mut self,
+        mailbox: &str,
+        query: &str,
+        limit: usize,
+        excluded: &Exclusions,
+    ) -> Result<inkcre_core::source::SourceSearchPage> {
+        use inkcre_core::source::{
+            SourceLocator, SourceSearchCoverage, SourceSearchHit, SourceSearchPage,
+        };
+        let [selected] = self
+            .discover_matching(excluded, Some(mailbox))?
+            .try_into()
+            .map_err(|_| fail("Mailbox is unavailable within this Source"))?;
+        let (mailbox, validity): (Mailbox, u32) = selected;
+        let matches = if query.is_ascii() {
+            self.session.uid_search(format!("TEXT {}", quote(query)?))?
+        } else {
+            self.session.uid_search_utf8_text(query)?
+        };
+        let uids: Vec<_> = matches.into_iter().rev().take(limit + 1).collect();
+        let requested = &uids[..uids.len().min(limit)];
+        let mut hits = Vec::new();
+        if !requested.is_empty() {
+            let ids = requested
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let rows = self.session.uid_fetch(
+                ids,
+                "(UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM)]<0.4096> INTERNALDATE)",
+            )?;
+            for uid in requested {
+                let Some(row) = rows.iter().find(|row| row.uid() == Some(*uid)) else {
+                    continue;
+                };
+                let headers = mailparse::parse_headers(row.header().unwrap_or_default())
+                    .ok()
+                    .map(|(headers, _)| headers)
+                    .unwrap_or_default();
+                let header = |name| {
+                    headers
+                        .get_first_value(name)
+                        .map(|value| value.chars().take(512).collect::<String>())
+                        .filter(|value| !value.is_empty())
+                };
+                hits.push(SourceSearchHit {
+                    locator: [
+                        ("mailbox".into(), SourceLocator::Text(mailbox.name.clone())),
+                        (
+                            "uid_validity".into(),
+                            SourceLocator::Id(i64::from(validity)),
+                        ),
+                        ("uid".into(), SourceLocator::Id(i64::from(*uid))),
+                    ]
+                    .into(),
+                    label: header("Subject"),
+                    excerpt: header("From"),
+                    timestamp: row.internal_date().map(|date| date.with_timezone(&Utc)),
+                    block: None,
+                });
+            }
+        }
+        let coverage = if hits.len() == uids.len() {
+            SourceSearchCoverage::Complete
+        } else {
+            SourceSearchCoverage::Partial
+        };
+        Ok(SourceSearchPage {
+            hits,
+            coverage,
+            scope: Some(mailbox.name),
+        })
     }
     pub fn read(
         &mut self,

@@ -90,12 +90,17 @@ async fn endpoint(
             .await;
             let (mut output, failed) = match payload {
                 Ok(output) => (output, false),
-                Err(_) => (
-                    ToolOutput::plain(
-                        json!({"error":{"code":"invalid_arguments","message":"The requested evidence operation could not be completed"}}),
-                    ),
-                    true,
-                ),
+                Err(error) => {
+                    let code = match error {
+                        CallError::InvalidArguments => "invalid_arguments",
+                        CallError::Failed => "failed",
+                    };
+                    (
+                        ToolOutput::plain(json!({"error":{"code":code,
+                        "message":"The requested evidence operation could not be completed"}})),
+                        true,
+                    )
+                }
             };
             if params["name"] == "meta_discover"
                 && params["arguments"]["collection"] == "source_types"
@@ -187,21 +192,40 @@ fn limit(args: &Value, max: usize) -> Result<usize> {
     }
     Ok(n)
 }
-async fn call(state: &AppState, name: &str, args: Value) -> Result<ToolOutput> {
+#[derive(Debug)]
+enum CallError {
+    InvalidArguments,
+    Failed,
+}
+
+impl From<String> for CallError {
+    fn from(_: String) -> Self {
+        Self::InvalidArguments
+    }
+}
+
+async fn call(
+    state: &AppState,
+    name: &str,
+    args: Value,
+) -> std::result::Result<ToolOutput, CallError> {
     let core = &state.core;
     let contract = tools()
         .into_iter()
         .find(|t| t["name"] == name)
-        .ok_or("Unknown tool")?;
+        .ok_or(CallError::InvalidArguments)?;
     inkcre_core::models::validate_json(&contract["inputSchema"], &args)
-        .map_err(|_| "Invalid arguments")?;
+        .map_err(|_| CallError::InvalidArguments)?;
     match name {
-        "meta_discover" => discover(core, args).await.map(ToolOutput::plain),
+        "meta_discover" => discover(core, args)
+            .await
+            .map(ToolOutput::plain)
+            .map_err(Into::into),
         "query" => retrieval::query(state, args).await.map(ToolOutput::plain),
         "run_retrieval_program" => retrieval::run_program(core, args)
             .await
             .map(ToolOutput::plain),
-        _ => tool_calls::call(core, name, args).await,
+        _ => tool_calls::call(core, name, args).await.map_err(Into::into),
     }
 }
 

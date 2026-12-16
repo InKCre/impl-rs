@@ -2,6 +2,15 @@ use crate::{Core, Page};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub(crate) const RETRIEVAL_CONFIG_SCHEMA: &str = "core.retrieval.v1";
+
+pub(crate) fn decision_model_id(value: &str) -> Option<i64> {
+    value
+        .bytes()
+        .next()
+        .filter(|digit| matches!(digit, b'1'..=b'9'))?;
+    value.parse().ok()
+}
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug, thiserror::Error)]
@@ -75,6 +84,13 @@ impl Default for ConfigRegistry {
                 Value::Null,
                 "integer",
             ),
+            (
+                RETRIEVAL_CONFIG_SCHEMA,
+                "retrieval",
+                "decision_model",
+                json!(""),
+                "string",
+            ),
         ] {
             let descriptor = SchemaDescriptor {
                 id: id.into(),
@@ -82,11 +98,18 @@ impl Default for ConfigRegistry {
                 description: match key {
                     "core.cron" => "Deployment-wide Cron timezone.",
                     "core.source" => "Deployment-wide Source materialization storage.",
+                    "retrieval" => "AI model for retrieval propagation decisions.",
                     _ => "Default semantic vector space.",
                 }
                 .into(),
                 input_schema: Some(
-                    json!({"type":"object","additionalProperties":false,"properties":{property:{"type":if value.is_null(){json!([kind,"null"])}else{json!(kind)},"default":value}}}),
+                    json!({"type":"object","additionalProperties":false,"properties":{property:
+                        if property == "decision_model" {
+                            json!({"type":"string","pattern":"^([1-9][0-9]{0,18})?$","default":""})
+                        } else {
+                            json!({"type":if value.is_null(){json!([kind,"null"])}else{json!(kind)},"default":value})
+                        }
+                    }}),
                 ),
             };
             registry.registrations.insert(
@@ -115,6 +138,12 @@ impl Default for ConfigRegistry {
                                     .as_i64()
                                     .and_then(|id| i32::try_from(id).ok())
                                     .ok_or(Error::Invalid("invalid Storage ID"))?;
+                            }
+                            "decision_model" => {
+                                actual
+                                    .as_str()
+                                    .filter(|id| id.is_empty() || decision_model_id(id).is_some())
+                                    .ok_or(Error::Invalid("invalid decision model ID"))?;
                             }
                             _ if !actual.is_null() && actual.as_i64().is_none() => {
                                 return Err(Error::Invalid("invalid profile ID"));

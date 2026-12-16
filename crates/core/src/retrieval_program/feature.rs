@@ -1,7 +1,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Entity, FeatureError, Item, LexicalEvidence, Reason, Status, invalid, rrf, twenty};
+use super::{
+    Entity, FeatureError, Item, LexicalEvidence, Reason, Status, invalid, non_null, rrf, twenty,
+};
 use crate::{Core, Error, Result, lexical, semantic};
 
 #[derive(
@@ -22,7 +24,11 @@ pub struct FeatureQuery {
     #[serde(default = "twenty")]
     #[schemars(range(min = 1, max = 50))]
     pub limit: usize,
+    #[serde(default, deserialize_with = "non_null")]
+    #[schemars(with = "lexical::BlockFilters")]
     pub filters: Option<lexical::BlockFilters>,
+    #[serde(default, deserialize_with = "non_null")]
+    #[schemars(with = "i64", range(min = 1))]
     pub profile: Option<i64>,
 }
 
@@ -56,8 +62,9 @@ pub struct FeatureResult {
 }
 
 impl Core {
-    pub async fn query_features(&self, request: FeatureQuery) -> Result<FeatureResult> {
+    pub async fn query_features(&self, mut request: FeatureQuery) -> Result<FeatureResult> {
         request.validate()?;
+        request.query = request.query.trim().to_owned();
         let mut lists = Vec::new();
         let mut errors = Vec::new();
         let mut empty_lexical = false;
@@ -86,14 +93,31 @@ impl Core {
                     );
                     lists.push(items);
                 }
-                Err(error) => errors.push(FeatureError {
-                    feature,
-                    code: match error {
-                        Error::Unavailable(_) | Error::NotFound(_) => "unavailable",
-                        _ => "failed",
-                    },
-                    message: error.to_string(),
-                }),
+                Err(error) => {
+                    let (code, message) = match error {
+                        Error::Unavailable("semantic retrieval default profile")
+                        | Error::NotFound("embedding profile") => {
+                            ("unavailable", "Feature retrieval unavailable")
+                        }
+                        Error::Database(ref error)
+                            if feature == Feature::Lexical
+                                && error.as_database_error().is_some_and(|error| {
+                                    matches!(
+                                        error.code().as_deref(),
+                                        Some("42P01" | "42703" | "42501")
+                                    )
+                                }) =>
+                        {
+                            ("unavailable", "Feature retrieval unavailable")
+                        }
+                        _ => ("failed", "Feature retrieval failed"),
+                    };
+                    errors.push(FeatureError {
+                        feature,
+                        code,
+                        message: message.into(),
+                    });
+                }
             }
         }
         let items = rrf(
@@ -118,31 +142,34 @@ impl Core {
 
     async fn lexical_feature(&self, request: &FeatureQuery) -> Result<Vec<Item>> {
         let rows = self
-            .lexical_ranked(lexical::LexicalRequest {
+            .lexical_targets(lexical::LexicalRequest {
                 query: request.query.clone(),
                 limit: request.limit as i64,
                 filters: request.filters.clone(),
             })
             .await?;
         Ok(rows
-            .matches
             .into_iter()
             .enumerate()
             .map(|(index, row)| Item {
-                entity: Entity::Block(row.block.id),
+                entity: Entity::Block(row.id),
                 label: Some(row.label),
-                score: row.rank,
-                reasons: vec![Reason::Feature {
-                    feature: Feature::Lexical,
-                    rank: index + 1,
-                    score: Some(row.rank),
-                    profile: None,
-                    excerpt: Some(row.excerpt),
-                    evidence: Some(LexicalEvidence {
-                        kind: row.evidence,
-                        entity: Entity::Block(row.block.id),
-                    }),
-                }],
+                score: 0.0,
+                reasons: row
+                    .evidence
+                    .into_iter()
+                    .map(|evidence| Reason::Feature {
+                        feature: Feature::Lexical,
+                        rank: index + 1,
+                        score: Some(evidence.score),
+                        profile: None,
+                        excerpt: Some(evidence.excerpt),
+                        evidence: Some(LexicalEvidence {
+                            kind: evidence.kind,
+                            entity: Entity::Block(evidence.id),
+                        }),
+                    })
+                    .collect(),
             })
             .collect())
     }
@@ -159,31 +186,38 @@ impl Core {
                 },
             })
             .await?;
-        rows.matches
-            .into_iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let id = serde_json::from_value::<i32>(row.entity["id"].clone())
+        let mut items = Vec::with_capacity(rows.matches.len());
+        for (index, row) in rows.matches.into_iter().enumerate() {
+            let (entity, label) = if row.kind == "block" {
+                let block: crate::Block = serde_json::from_value(row.entity)
                     .map_err(|_| Error::Unavailable("semantic result identity"))?;
-                let entity = if row.kind == "block" {
-                    Entity::Block(id)
-                } else {
-                    Entity::Relation(id)
+                let entity = Entity::Block(block.id);
+                (entity, self.retrieval_block_label(block).await)
+            } else {
+                let relation: crate::Relation = serde_json::from_value(row.entity)
+                    .map_err(|_| Error::Unavailable("semantic result identity"))?;
+                let content: String = relation.content.chars().take(160).collect();
+                let entity = Entity::Relation(relation.id);
+                let label = match (relation.from_, relation.to_) {
+                    (Some(from), Some(to)) => format!("block:{from} → {content} → block:{to}"),
+                    _ => entity.into(),
                 };
-                Ok(Item {
-                    entity,
-                    label: None,
-                    score: row.score,
-                    reasons: vec![Reason::Feature {
-                        feature: Feature::Semantic,
-                        rank: index + 1,
-                        score: Some(row.score),
-                        profile: Some(rows.profile),
-                        excerpt: None,
-                        evidence: None,
-                    }],
-                })
-            })
-            .collect()
+                (entity, label)
+            };
+            items.push(Item {
+                entity,
+                label: Some(label),
+                score: 0.0,
+                reasons: vec![Reason::Feature {
+                    feature: Feature::Semantic,
+                    rank: index + 1,
+                    score: Some(row.score),
+                    profile: Some(rows.profile),
+                    excerpt: None,
+                    evidence: None,
+                }],
+            });
+        }
+        Ok(items)
     }
 }

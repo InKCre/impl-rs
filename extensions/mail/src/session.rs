@@ -145,10 +145,12 @@ impl Session {
         Ok(session)
     }
     pub fn run_command_and_read_response(&mut self, command: impl AsRef<str>) -> Result<Vec<u8>> {
+        self.command(command.as_ref(), None)
+    }
+    fn command(&mut self, command: &str, mut literal: Option<&[u8]>) -> Result<Vec<u8>> {
         if self.poisoned {
             return Err(fail("IMAP session is no longer synchronized"));
         }
-        let command = command.as_ref();
         if command.contains(['\r', '\n', '\0']) {
             return Err(fail("Invalid IMAP command"));
         }
@@ -170,6 +172,17 @@ impl Session {
         let expected = format!("{tag} ");
         loop {
             let line = line(&mut self.reader)?;
+            if line.starts_with(b"+")
+                && let Some(bytes) = literal.take()
+            {
+                let stream = self.reader.get_mut();
+                stream
+                    .write_all(bytes)
+                    .and_then(|()| stream.write_all(b"\r\n"))
+                    .and_then(|()| stream.flush())
+                    .map_err(|_| fail("IMAP literal write failed"))?;
+                continue;
+            }
             if line.starts_with(expected.as_bytes()) {
                 self.poisoned = false;
                 if line[expected.len()..].starts_with(b"OK ")
@@ -274,7 +287,15 @@ impl Session {
     pub fn uid_search(&mut self, criteria: impl AsRef<str>) -> Result<BTreeSet<u32>> {
         let raw =
             self.run_command_and_read_response(format!("UID SEARCH {}", criteria.as_ref()))?;
-        Ok(parse(&raw)?
+        Self::search_uids(&raw)
+    }
+    pub fn uid_search_utf8_text(&mut self, text: &str) -> Result<BTreeSet<u32>> {
+        let command = format!("UID SEARCH CHARSET UTF-8 TEXT {{{}}}", text.len());
+        let raw = self.command(&command, Some(text.as_bytes()))?;
+        Self::search_uids(&raw)
+    }
+    fn search_uids(raw: &[u8]) -> Result<BTreeSet<u32>> {
+        Ok(parse(raw)?
             .into_iter()
             .filter_map(|response| {
                 if let Response::MailboxData(MailboxDatum::Search(ids)) = response {

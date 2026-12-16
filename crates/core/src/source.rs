@@ -371,7 +371,7 @@ pub(crate) async fn validate_source_job_in(
     validate_config(&descriptor, &parameters.config, Some(command))
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct SourceSearchHit {
     pub locator: BTreeMap<String, SourceLocator>,
     pub label: Option<String>,
@@ -380,25 +380,52 @@ pub struct SourceSearchHit {
     pub block: Option<i32>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum SourceLocator {
     Text(String),
     Id(i64),
 }
 
-#[derive(Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceSearchCoverage {
+    #[default]
     Complete,
     Partial,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct SourceSearchPage {
     pub hits: Vec<SourceSearchHit>,
+    #[serde(default)]
     pub coverage: SourceSearchCoverage,
     pub scope: Option<String>,
+}
+
+pub const SOURCE_SEARCH_METHOD: &str = "source_search";
+
+#[derive(Debug)]
+pub enum SourceSearchError {
+    InvalidArguments,
+    InvalidResult,
+    Timeout,
+    Unavailable,
+}
+
+impl SourceSearchPage {
+    pub fn within_budget(&self, limit: usize) -> bool {
+        fn short(text: Option<&str>) -> bool {
+            text.is_none_or(|text| text.chars().count() <= 512)
+        }
+        self.hits.len() <= limit
+            && short(self.scope.as_deref())
+            && self.hits.iter().all(|hit| {
+                (1..=12).contains(&hit.locator.len())
+                    && short(hit.label.as_deref())
+                    && short(hit.excerpt.as_deref())
+            })
+    }
 }
 
 #[async_trait]
@@ -418,8 +445,8 @@ pub trait SourceHandler: Send + Sync {
         _query: &str,
         _limit: usize,
         _options: Value,
-    ) -> Result<SourceSearchPage> {
-        Err(Error::Unavailable("Source text search"))
+    ) -> std::result::Result<SourceSearchPage, SourceSearchError> {
+        Err(SourceSearchError::Unavailable)
     }
 
     async fn backfill(&self, _context: JobContext, _source: Source, _config: Value) -> Result<()> {

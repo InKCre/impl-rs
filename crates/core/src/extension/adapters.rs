@@ -9,7 +9,10 @@ use super::{
 };
 use crate::{
     Core, HydratedContent, Job, JobType, Storage, knowledge as k,
-    source::{Source, SourceCommand, SourceHandler, SourceType},
+    source::{
+        SOURCE_SEARCH_METHOD, Source, SourceCommand, SourceHandler, SourceSearchError,
+        SourceSearchPage, SourceType,
+    },
     worker::{JobContext, JobHandler},
 };
 
@@ -597,6 +600,7 @@ impl k::WritableStorageHandler for StorageAdapter {
 struct SourceAdapter {
     link: RuntimeLink,
     capability: wire::SourceCapability,
+    supports_search: bool,
 }
 
 impl SourceAdapter {
@@ -652,6 +656,50 @@ impl SourceHandler for SourceAdapter {
             return Ok(false);
         }
         self.link.available(core).await
+    }
+    async fn search_text(
+        &self,
+        source: &Source,
+        query: &str,
+        limit: usize,
+        options: Value,
+    ) -> std::result::Result<SourceSearchPage, SourceSearchError> {
+        use SourceSearchError::{InvalidArguments, InvalidResult, Timeout, Unavailable};
+        if !self.supports_search || source.type_ != self.capability.id {
+            return Err(Unavailable);
+        }
+        let process = self.link.process().map_err(|_| Unavailable)?;
+        if !self
+            .link
+            .selected(&process.core)
+            .await
+            .map_err(|_| Unavailable)?
+        {
+            return Err(Unavailable);
+        }
+        if !(1..=20).contains(&limit) || !(1..=512).contains(&query.chars().count()) {
+            return Err(InvalidArguments);
+        }
+        let mut arguments = options.as_object().cloned().ok_or(InvalidArguments)?;
+        arguments.insert("query".into(), serde_json::json!(query));
+        arguments.insert("limit".into(), serde_json::json!(limit));
+        let params = serde_json::json!({
+            "method": SOURCE_SEARCH_METHOD,
+            "params": {"source": source.id, "type_id": source.type_, "arguments": arguments}
+        });
+        let result = RuntimeLink::call_short(&process, "invoke", params)
+            .await
+            .map_err(|error| match error {
+                Error::Remote(code) => match code.as_str() {
+                    "invalid_arguments" => InvalidArguments,
+                    "invalid_result" => InvalidResult,
+                    "timeout" => Timeout,
+                    _ => Unavailable,
+                },
+                Error::QueueTimeout => Timeout,
+                _ => Unavailable,
+            })?;
+        serde_json::from_value(result).map_err(|_| InvalidResult)
     }
     async fn collect(
         &self,
@@ -817,6 +865,10 @@ pub(super) async fn publish(
                 Arc::new(SourceAdapter {
                     link: link.clone(),
                     capability: capability.clone(),
+                    supports_search: descriptor
+                        .methods
+                        .iter()
+                        .any(|method| method == SOURCE_SEARCH_METHOD),
                 }),
             )?;
         }

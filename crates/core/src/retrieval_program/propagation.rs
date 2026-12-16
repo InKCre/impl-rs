@@ -4,7 +4,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{DecisionUsed, Edge, Entity, Item, Reason, Status, StepResult, five, ranked, twenty};
+use super::{
+    DecisionUsed, Edge, Entity, Item, Reason, Status, StepResult, edge_budget, five, non_null,
+    ranked, twenty,
+};
 use crate::{
     Core, Direction, Result,
     ai::{Ai, ContentPart, FunctionTool, Message, NamedToolChoice, ToolChoice},
@@ -34,6 +37,8 @@ pub(super) struct Propagation {
     decay: f64,
     #[serde(default, deserialize_with = "super::deserialize_step_numbers")]
     relation_weights: HashMap<String, f64>,
+    #[serde(default, deserialize_with = "non_null")]
+    #[schemars(with = "BTreeSet<String>")]
     relation_contents: Option<BTreeSet<String>>,
     #[serde(default)]
     include_seeds: bool,
@@ -43,14 +48,21 @@ pub(super) struct Propagation {
     #[serde(default = "two_hundred")]
     #[schemars(range(min = 1, max = 1000))]
     max_expansions: usize,
+    #[serde(default = "edge_budget")]
+    #[schemars(range(min = 1, max = 10000))]
+    max_edges: usize,
     #[serde(
         default = "epsilon",
         deserialize_with = "super::deserialize_step_numbers"
     )]
     min_activation: f64,
+    #[serde(default, deserialize_with = "non_null")]
+    #[schemars(with = "String")]
     query: Option<String>,
     #[serde(default)]
     similarity: bool,
+    #[serde(default, deserialize_with = "non_null")]
+    #[schemars(with = "i64", range(min = 1))]
     profile: Option<i64>,
     #[serde(default)]
     decision: Decision,
@@ -83,12 +95,13 @@ impl Propagation {
             && self.decay <= 1.0
             && (1..=100).contains(&self.limit)
             && (1..=1000).contains(&self.max_expansions)
+            && (1..=10000).contains(&self.max_edges)
             && self.min_activation.is_finite()
             && self.min_activation >= 0.0
             && self
                 .relation_weights
                 .values()
-                .all(|w| w.is_finite() && *w >= 0.0)
+                .all(|w| (-100.0..=100.0).contains(w))
             && self.profile.is_none_or(|id| id > 0)
             && (1..=32).contains(&self.max_model_calls)
             && self.query.as_ref().is_none_or(|q| !q.trim().is_empty())
@@ -216,10 +229,18 @@ impl Core {
             similarity_missing: options.similarity.then_some(0),
             used_model: false,
         };
-        let query = options.query.as_deref().unwrap_or_default();
+        let query = options.query.as_deref().unwrap_or_default().trim();
         let mut similarity = None;
         let mut similarity_attempted = false;
         let mut similarity_cache = HashMap::new();
+        let mut remaining = options.max_edges;
+        let mut edge_limit_reached = false;
+        let disabled: Vec<_> = options
+            .relation_weights
+            .iter()
+            .filter(|(_, weight)| **weight <= 0.0)
+            .map(|(content, _)| content.as_str())
+            .collect();
         let mut expansions = 0;
         let mut failed = false;
         'layers: for _ in 0..options.depth {
@@ -232,19 +253,24 @@ impl Core {
             if nodes.is_empty() {
                 break;
             }
-            let mut adjacency = self
-                .retrieval_edges(
-                    &nodes,
-                    options.direction,
-                    options.relation_contents.as_ref(),
-                )
-                .await?;
             let mut next = BTreeMap::<i32, Activation>::new();
             for node in nodes {
+                let Some(edges) = self
+                    .retrieval_edges(
+                        node,
+                        options.direction,
+                        options.relation_contents.as_ref(),
+                        &disabled,
+                        remaining,
+                    )
+                    .await?
+                else {
+                    edge_limit_reached = true;
+                    break;
+                };
+                remaining -= edges.len();
                 let activation = &layer[&node];
                 expansions += 1;
-                let mut edges = adjacency.remove(&node).unwrap_or_default();
-                edges.retain(|edge| options.weight(edge) > 0.0);
                 if !edges.is_empty() {
                     let decision = if let Some((ai, model_id)) = &model
                         && stats.model_calls < options.max_model_calls
@@ -339,7 +365,7 @@ impl Core {
                 }
                 total.paths.extend(activation.paths.iter().cloned());
             }
-            if expansions == options.max_expansions || next.is_empty() {
+            if edge_limit_reached || expansions == options.max_expansions || next.is_empty() {
                 break;
             }
             layer = next;
@@ -386,7 +412,7 @@ impl Core {
         } else {
             ranked(items, options.limit)
         });
-        if expansions == options.max_expansions {
+        if edge_limit_reached || expansions == options.max_expansions {
             result.status = Status::LimitReached;
         } else if failed {
             result.status = Status::Failed;
@@ -396,16 +422,20 @@ impl Core {
     }
 
     async fn retrieval_decision_model(&self) -> Option<(Ai, i64)> {
+        use crate::deployment_config::{RETRIEVAL_CONFIG_SCHEMA, decision_model_id};
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Config {
+            decision_model: String,
+        }
         let config = self.config_get("retrieval").await.ok()??;
-        let id: i64 = config
-            .value
-            .get("decision_model")?
-            .as_str()?
-            .trim()
-            .parse()
-            .ok()?;
+        if config.schema_id != RETRIEVAL_CONFIG_SCHEMA {
+            return None;
+        }
+        let config: Config = serde_json::from_value(config.value).ok()?;
+        let id = decision_model_id(&config.decision_model)?;
         let ai = Ai::new(self.clone()).ok()?;
-        (id > 0).then_some((ai, id))
+        Some((ai, id))
     }
 
     async fn decide_edges(
@@ -416,15 +446,28 @@ impl Core {
         node: i32,
         edges: &[Edge],
     ) -> Option<ModelDecision> {
+        let ids: Vec<_> = std::iter::once(node)
+            .chain(edges.iter().map(|edge| edge.neighbor))
+            .collect();
+        let records = self.entity_records(&ids, &[]).await.ok()?;
+        let mut labels = HashMap::new();
+        for (id, block) in records.blocks {
+            labels.insert(id, self.retrieval_block_label(block).await);
+        }
+        let describe = |id| {
+            json!({
+                "entity": Entity::Block(id),
+                "label": labels.get(&id).cloned().unwrap_or_else(|| String::from(Entity::Block(id))),
+            })
+        };
         let mut candidates = Vec::new();
         for edge in edges {
             candidates.push(json!({
                 "relation": Entity::Relation(edge.relation), "content": edge.content,
-                "direction": edge.direction, "neighbor": self.decision_node(edge.neighbor).await,
+                "direction": edge.direction, "neighbor": describe(edge.neighbor),
             }));
         }
-        let arguments =
-            json!({"query":query,"node":self.decision_node(node).await,"candidates":candidates});
+        let arguments = json!({"query":query,"node":describe(node),"candidates":candidates});
         let tool = FunctionTool {
             id: "decide_propagation".into(),
             description: "Choose propagation weights and whether to stop at this node.".into(),
@@ -467,15 +510,6 @@ impl Core {
             weights,
             stop: parsed.stop,
         })
-    }
-
-    async fn decision_node(&self, id: i32) -> serde_json::Value {
-        let label = self
-            .knowledge()
-            .label(id, false)
-            .await
-            .unwrap_or_else(|_| String::from(Entity::Block(id)));
-        json!({"entity":Entity::Block(id),"label":label})
     }
 }
 

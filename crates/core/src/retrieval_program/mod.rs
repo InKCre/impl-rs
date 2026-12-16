@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
 use crate::{Core, Direction, Error, Result};
 
+pub(crate) const MAX_REASONS: usize = 8;
 pub const CAPABILITY: &str = "core.retrieval_program.v1";
 
 #[derive(
@@ -29,7 +30,7 @@ impl TryFrom<String> for Entity {
     fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
         let (kind, text) = value.split_once(':').ok_or("invalid entity reference")?;
         let id = text.parse::<i32>().map_err(|_| "invalid entity ID")?;
-        if id.to_string() != text {
+        if id <= 0 || id.to_string() != text {
             return Err("entity ID must be canonical");
         }
         match kind {
@@ -70,6 +71,7 @@ pub struct Program {
 enum Step {
     Seed {
         id: String,
+        #[schemars(length(min = 1, max = 100))]
         entities: Vec<Entity>,
     },
     Feature {
@@ -121,19 +123,26 @@ struct Expand {
     seeds_limit: usize,
     #[serde(default)]
     direction: Direction,
+    #[serde(default, deserialize_with = "non_null")]
+    #[schemars(with = "BTreeSet<String>")]
     relation_contents: Option<BTreeSet<String>>,
     #[serde(default = "twenty")]
     #[schemars(range(min = 1, max = 100))]
     limit: usize,
+    #[serde(default = "edge_budget")]
+    #[schemars(range(min = 1, max = 10000))]
+    max_edges: usize,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Fuse {
+    #[schemars(length(min = 1, max = 8))]
     inputs: Vec<String>,
     #[serde(default = "sixty", deserialize_with = "deserialize_step_numbers")]
     k: f64,
-    #[serde(default, deserialize_with = "deserialize_step_numbers")]
+    #[serde(default, deserialize_with = "non_null_step_numbers")]
+    #[schemars(with = "Vec<f64>")]
     weights: Option<Vec<f64>>,
     #[serde(default = "twenty")]
     #[schemars(range(min = 1, max = 100))]
@@ -151,8 +160,14 @@ enum EntityType {
 #[serde(deny_unknown_fields)]
 struct Filter {
     from: String,
+    #[serde(default, deserialize_with = "non_null")]
+    #[schemars(with = "EntityType")]
     entity_type: Option<EntityType>,
+    #[serde(default, deserialize_with = "non_null")]
+    #[schemars(with = "String")]
     resolver: Option<String>,
+    #[serde(default, deserialize_with = "non_null")]
+    #[schemars(with = "i32", range(min = 1))]
     storage: Option<i32>,
     #[serde(default)]
     exclude: HashSet<Entity>,
@@ -171,6 +186,26 @@ fn twenty() -> usize {
 }
 fn sixty() -> f64 {
     60.0
+}
+
+fn edge_budget() -> usize {
+    2000
+}
+
+fn non_null<'de, D, T>(input: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(input).map(Some)
+}
+
+fn non_null_step_numbers<'de, D, T>(input: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    deserialize_step_numbers(input).map(Some)
 }
 
 // Tagged, flattened steps buffer input. Recover serde_json's arbitrary-precision
@@ -199,24 +234,23 @@ impl Program {
         for step in &self.steps {
             let previous = |id: &String| seen.contains(id);
             let valid = match step {
-                Step::Seed { .. } => true,
+                Step::Seed { entities, .. } => (1..=100).contains(&entities.len()),
                 Step::Feature { query, .. } => query.validate().is_ok(),
                 Step::Propagate { options: p, .. } => previous(&p.from) && p.validate(),
                 Step::Expand { options: e, .. } => {
                     previous(&e.from)
                         && (1..=20).contains(&e.seeds_limit)
                         && (1..=100).contains(&e.limit)
+                        && (1..=10000).contains(&e.max_edges)
                 }
                 Step::Fuse { options: f, .. } => {
-                    !f.inputs.is_empty()
+                    (1..=8).contains(&f.inputs.len())
                         && f.inputs.iter().all(previous)
-                        && f.k.is_finite()
-                        && f.k >= 0.0
+                        && (0.0..=1000.0).contains(&f.k)
                         && (1..=100).contains(&f.limit)
                         && f.weights.as_ref().is_none_or(|weights| {
                             weights.len() == f.inputs.len()
-                                && weights.iter().all(|w| w.is_finite() && *w >= 0.0)
-                                && weights.iter().sum::<f64>().is_finite()
+                                && weights.iter().all(|w| (0.0..=100.0).contains(w))
                         })
                 }
                 Step::Filter { options: f, .. } => {
@@ -224,6 +258,7 @@ impl Program {
                         && f.exclude_from.iter().all(previous)
                         && (1..=100).contains(&f.limit)
                         && f.resolver.as_ref().is_none_or(|r| !r.trim().is_empty())
+                        && f.storage.is_none_or(|id| id > 0)
                 }
             };
             if !valid || step.id().trim().is_empty() || !seen.insert(step.id()) {
@@ -321,7 +356,8 @@ pub struct StepSummary {
     similarity_missing: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     errors: Vec<FeatureError>,
-    deterministic: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deterministic: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -375,7 +411,7 @@ fn rrf<'a>(inputs: impl IntoIterator<Item = (&'a [Item], f64)>, k: f64, limit: u
                 item.label.clone_from(&candidate.label);
             }
             for reason in &candidate.reasons {
-                if !item.reasons.contains(reason) {
+                if item.reasons.len() < MAX_REASONS && !item.reasons.contains(reason) {
                     item.reasons.push(reason.clone());
                 }
             }
@@ -408,6 +444,15 @@ struct Edge {
 }
 
 impl Core {
+    async fn retrieval_block_label(&self, block: crate::Block) -> String {
+        let entity = Entity::Block(block.id);
+        self.knowledge()
+            .from_block(block)
+            .get_label(false)
+            .await
+            .unwrap_or_else(|_| entity.into())
+    }
+
     pub async fn run_retrieval_program(&self, program: Program) -> Result<ProgramResult> {
         program.validate()?;
         let mut outputs = HashMap::<String, Vec<Item>>::new();
@@ -435,10 +480,9 @@ impl Core {
                 Step::Propagate { options: p, .. } => {
                     ("propagate", self.propagate(&outputs[&p.from], &p).await?)
                 }
-                Step::Expand { options: e, .. } => (
-                    "expand",
-                    StepResult::new(self.expand(&outputs[&e.from], &e).await?),
-                ),
+                Step::Expand { options: e, .. } => {
+                    ("expand", self.expand(&outputs[&e.from], &e).await?)
+                }
                 Step::Fuse { options: f, .. } => {
                     let inputs = f.inputs.iter().enumerate().map(|(i, id)| {
                         (
@@ -462,8 +506,8 @@ impl Core {
                 count: result.items.len(),
                 decision: stats.as_ref().map(|s| s.decision),
                 model_calls: stats.as_ref().map(|s| s.model_calls),
-                similarity_missing: stats.and_then(|s| s.similarity_missing),
-                deterministic: step_deterministic,
+                similarity_missing: stats.as_ref().and_then(|s| s.similarity_missing),
+                deterministic: stats.as_ref().map(|_| step_deterministic),
                 errors: result.errors,
             });
             outputs.insert(id, result.items);
@@ -511,14 +555,22 @@ impl Core {
     }
 
     async fn block_seeds(&self, input: &[Item], limit: usize) -> Result<Vec<i32>> {
+        let relations: Vec<_> = input
+            .iter()
+            .filter_map(|item| match item.entity {
+                Entity::Relation(id) => Some(id),
+                Entity::Block(_) => None,
+            })
+            .collect();
+        let records = self.entity_records(&[], &relations).await?;
         let mut seen = HashSet::new();
         let mut blocks = Vec::new();
         for item in input {
             let endpoints = match item.entity {
                 Entity::Block(id) => [Some(id), None],
-                Entity::Relation(id) => self
-                    .relation_get(id)
-                    .await?
+                Entity::Relation(id) => records
+                    .relations
+                    .get(&id)
                     .map_or([None, None], |r| [r.from_, r.to_]),
             };
             for id in endpoints.into_iter().flatten() {
@@ -535,58 +587,72 @@ impl Core {
 
     async fn retrieval_edges(
         &self,
-        nodes: &[i32],
+        node: i32,
         direction: Direction,
         contents: Option<&BTreeSet<String>>,
-    ) -> Result<HashMap<i32, Vec<Edge>>> {
+        disabled: &[&str],
+        remaining: usize,
+    ) -> Result<Option<Vec<Edge>>> {
         let contents = contents.map(|values| values.iter().map(String::as_str).collect::<Vec<_>>());
         let rows: Vec<(i32, i32, i32, String)> = sqlx::query_as(
             "SELECT id, from_, to_, content FROM inkcre.relations
              WHERE from_ <> to_
-               AND (($2 <> 'in' AND from_ = ANY($1)) OR ($2 <> 'out' AND to_ = ANY($1)))
+               AND (($2 <> 'in' AND from_ = $1) OR ($2 <> 'out' AND to_ = $1))
                AND ($3::text[] IS NULL OR content = ANY($3))
-             ORDER BY id",
+               AND NOT (content = ANY($4::text[]))
+             ORDER BY id LIMIT $5",
         )
-        .bind(nodes)
+        .bind(node)
         .bind(direction.as_str())
         .bind(contents)
+        .bind(disabled)
+        .bind((remaining + 1) as i64)
         .fetch_all(self.pool())
         .await?;
-        let nodes: HashSet<_> = nodes.iter().copied().collect();
-        let mut edges = HashMap::<_, Vec<_>>::new();
-        for (relation, from, to, content) in rows {
-            if direction != Direction::In && nodes.contains(&from) {
-                edges.entry(from).or_default().push(Edge {
-                    relation,
-                    neighbor: to,
-                    content: content.clone(),
-                    direction: Direction::Out,
-                });
-            }
-            if direction != Direction::Out && nodes.contains(&to) {
-                edges.entry(to).or_default().push(Edge {
-                    relation,
-                    neighbor: from,
-                    content,
-                    direction: Direction::In,
-                });
-            }
+        // The extra row detects overflow without expanding a partially read node.
+        if rows.len() > remaining {
+            return Ok(None);
         }
-        Ok(edges)
+        Ok(Some(
+            rows.into_iter()
+                .map(|(relation, from, to, content)| {
+                    let (neighbor, direction) = if from == node {
+                        (to, Direction::Out)
+                    } else {
+                        (from, Direction::In)
+                    };
+                    Edge {
+                        relation,
+                        neighbor,
+                        direction,
+                        content,
+                    }
+                })
+                .collect(),
+        ))
     }
 
-    async fn expand(&self, input: &[Item], options: &Expand) -> Result<Vec<Item>> {
+    async fn expand(&self, input: &[Item], options: &Expand) -> Result<StepResult> {
         let seeds = self.block_seeds(input, options.seeds_limit).await?;
         let mut neighbors = BTreeMap::new();
-        let adjacency = self
-            .retrieval_edges(
-                &seeds,
-                options.direction,
-                options.relation_contents.as_ref(),
-            )
-            .await?;
+        let mut remaining = options.max_edges;
+        let mut exhausted = false;
         for (index, &node) in seeds.iter().enumerate() {
-            for edge in adjacency.get(&node).into_iter().flatten() {
+            let Some(edges) = self
+                .retrieval_edges(
+                    node,
+                    options.direction,
+                    options.relation_contents.as_ref(),
+                    &[],
+                    remaining,
+                )
+                .await?
+            else {
+                exhausted = true;
+                break;
+            };
+            remaining -= edges.len();
+            for edge in edges {
                 if seeds.contains(&edge.neighbor) {
                     continue;
                 }
@@ -596,14 +662,20 @@ impl Core {
                     reasons: Vec::new(),
                     label: None,
                 });
-                item.reasons.push(Reason::Structure {
-                    from: Entity::Block(node),
-                    relation: Entity::Relation(edge.relation),
-                    direction: edge.direction,
-                });
+                if item.reasons.len() < MAX_REASONS {
+                    item.reasons.push(Reason::Structure {
+                        from: Entity::Block(node),
+                        relation: Entity::Relation(edge.relation),
+                        direction: edge.direction,
+                    });
+                }
             }
         }
-        Ok(ranked(neighbors.into_values().collect(), options.limit))
+        let mut result = StepResult::new(ranked(neighbors.into_values().collect(), options.limit));
+        if exhausted {
+            result.status = Status::LimitReached;
+        }
+        Ok(result)
     }
 
     async fn filter(
@@ -616,15 +688,29 @@ impl Core {
                 .exclude
                 .extend(outputs[&id].iter().map(|item| item.entity));
         }
+        let input = &outputs[&filter.from];
+        let metadata = filter.resolver.is_some() || filter.storage.is_some();
+        let records = if metadata {
+            let ids: Vec<_> = input
+                .iter()
+                .filter_map(|item| match item.entity {
+                    Entity::Block(id) if !filter.exclude.contains(&item.entity) => Some(id),
+                    _ => None,
+                })
+                .collect();
+            self.entity_records(&ids, &[]).await?.blocks
+        } else {
+            HashMap::new()
+        };
         let mut items = Vec::new();
-        for item in &outputs[&filter.from] {
+        for item in input {
             if filter.exclude.contains(&item.entity) {
                 continue;
             }
             match item.entity {
                 Entity::Block(id) if !matches!(filter.entity_type, Some(EntityType::Relation)) => {
-                    if filter.resolver.is_some() || filter.storage.is_some() {
-                        let Some(block) = self.block_get(id).await? else {
+                    if metadata {
+                        let Some(block) = records.get(&id) else {
                             continue;
                         };
                         if filter

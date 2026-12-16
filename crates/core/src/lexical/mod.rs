@@ -31,12 +31,14 @@ pub struct BlockFilters {
         deserialize_with = "predicate",
         skip_serializing_if = "Option::is_none"
     )]
+    #[schemars(with = "Equality<String>")]
     pub resolver: Option<Equality<String>>,
     #[serde(
         default,
         deserialize_with = "predicate",
         skip_serializing_if = "Option::is_none"
     )]
+    #[schemars(with = "Equality<i32>")]
     pub storage: Option<Equality<i32>>,
 }
 #[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize)]
@@ -141,6 +143,40 @@ struct Ranked {
     evidence: String,
     rank: f64,
 }
+#[derive(FromRow)]
+struct RankedTarget {
+    target: i32,
+    owner_label: Option<String>,
+    id: i32,
+    label: String,
+    text: Option<String>,
+    evidence: String,
+    rank: f64,
+}
+
+pub(crate) struct LexicalTarget {
+    pub id: i32,
+    pub label: String,
+    pub evidence: Vec<TargetEvidence>,
+}
+
+pub(crate) struct TargetEvidence {
+    pub id: i32,
+    pub kind: String,
+    pub score: f64,
+    pub excerpt: String,
+}
+
+fn substring_pattern(query: &str) -> String {
+    format!(
+        "%{}%",
+        query
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    )
+}
+
 impl LexicalRequest {
     pub fn validate(&self) -> Result<()> {
         if self.query.trim().is_empty() || !(1..=20).contains(&self.limit) {
@@ -177,21 +213,21 @@ impl Core {
             .as_ref()
             .and_then(|f| f.storage.as_ref())
             .map(|p| p.eq);
-        let pattern = format!(
-            "%{}%",
-            query
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
-        let rows: Vec<Ranked> = sqlx::query_as(include_str!("search.sql"))
-            .bind(query)
-            .bind(pattern)
-            .bind(resolver)
-            .bind(storage)
-            .bind(request.limit)
-            .fetch_all(self.pool())
-            .await?;
+        let rows: Vec<Ranked> = sqlx::query_as(concat!(
+            include_str!("search.sql"),
+            "SELECT b.*,r.label,r.text,c.evidence,(c.class + c.terms)::double precision AS rank
+             FROM (SELECT * FROM candidates ORDER BY class DESC,terms DESC,id LIMIT $5) c
+             JOIN inkcre.blocks b ON b.id=c.id
+             JOIN inkcre.block_lexical_records r ON r.block=c.id
+             ORDER BY c.class DESC,c.terms DESC,c.id"
+        ))
+        .bind(query)
+        .bind(substring_pattern(query))
+        .bind(resolver)
+        .bind(storage)
+        .bind(request.limit)
+        .fetch_all(self.pool())
+        .await?;
         Ok(LexicalResult {
             matches: rows
                 .into_iter()
@@ -212,6 +248,66 @@ impl Core {
                 .collect(),
         })
     }
+    pub(crate) async fn lexical_targets(
+        &self,
+        request: LexicalRequest,
+    ) -> Result<Vec<LexicalTarget>> {
+        if request
+            .filters
+            .as_ref()
+            .is_some_and(|f| f.resolver.is_some() || f.storage.is_some())
+        {
+            return Ok(self
+                .lexical_ranked(request)
+                .await?
+                .matches
+                .into_iter()
+                .map(|row| LexicalTarget {
+                    id: row.block.id,
+                    label: row.label,
+                    evidence: vec![TargetEvidence {
+                        id: row.block.id,
+                        kind: row.evidence,
+                        score: row.rank,
+                        excerpt: row.excerpt,
+                    }],
+                })
+                .collect());
+        }
+        let query = request.query.trim();
+        let rows: Vec<RankedTarget> = sqlx::query_as(concat!(
+            include_str!("search.sql"),
+            include_str!("targets.sql")
+        ))
+        .bind(query)
+        .bind(substring_pattern(query))
+        .bind(None::<String>)
+        .bind(None::<i32>)
+        .bind(request.limit)
+        .bind(crate::retrieval_program::MAX_REASONS as i64)
+        .fetch_all(self.pool())
+        .await?;
+        let mut targets: Vec<LexicalTarget> = Vec::new();
+        for row in rows {
+            let evidence = TargetEvidence {
+                id: row.id,
+                kind: row.evidence,
+                score: row.rank,
+                excerpt: excerpt(row.text.as_deref().unwrap_or(&row.label), query),
+            };
+            if let Some(target) = targets.last_mut().filter(|target| target.id == row.target) {
+                target.evidence.push(evidence);
+            } else {
+                targets.push(LexicalTarget {
+                    id: row.target,
+                    label: row.owner_label.unwrap_or(row.label),
+                    evidence: vec![evidence],
+                });
+            }
+        }
+        Ok(targets)
+    }
+
     pub async fn lexical_projection_coverage(
         &self,
         filters: Option<&BlockFilters>,

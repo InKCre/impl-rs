@@ -1,14 +1,16 @@
 use std::time::Duration;
 
 use inkcre_core::{
-    Core, Error,
+    Core,
     lexical::BlockFilters,
     retrieval_program::{Feature, FeatureQuery, Request},
+    source::{SOURCE_RESOLVER_ID, SourceSearchError},
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Result, after, limit, page, parse};
+use super::{CallError, after, limit, page, parse};
+type Result<T> = std::result::Result<T, CallError>;
 use crate::routes::AppState;
 
 pub(super) fn tools() -> [Value; 2] {
@@ -26,11 +28,11 @@ pub(super) fn tools() -> [Value; 2] {
     let mut schema = json!({
         "type":"object","additionalProperties":false,
         "properties":{
-            "query":{"type":["string","null"]},
-            "features":{"type":["array","null"],"uniqueItems":true,"maxItems":2,"items":{"enum":["lexical","semantic"]}},
-            "filters":{"anyOf":[filter,{"type":"null"}]},
+            "query":{"type":"string","minLength":1},
+            "features":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":2,"items":{"enum":["lexical","semantic"]}},
+            "filters":filter,
             "limit":{"type":"integer","minimum":1,"maximum":100,"default":20},
-            "cursor":{"type":["string","null"],"maxLength":16384},
+            "cursor":{"type":"string","maxLength":16384},
             "source_scopes":{"type":"array","maxItems":4,"items":{
                 "type":"object","required":["block"],"additionalProperties":false,
                 "properties":{"block":{"type":"integer"},"options":{"type":"object"}}
@@ -52,24 +54,29 @@ pub(super) fn tools() -> [Value; 2] {
             "name":"run_retrieval_program",
             "description":"Execute a read-only v1 retrieval program and return ranked evidence, reasons, and per-step status.",
             "inputSchema":schemars::schema_for!(Request),
-            "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}
         }),
     ]
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SourceScope {
-    block: i32,
+    block: i64,
     #[serde(default)]
     options: Map<String, Value>,
 }
 
 pub(super) async fn run_program(core: &Core, args: Value) -> Result<Value> {
     let request: Request = parse(args)?;
+    request
+        .program
+        .validate()
+        .map_err(|_| CallError::InvalidArguments)?;
     core.run_retrieval_program(request.program)
         .await
         .map(|result| json!(result))
-        .map_err(|error| error.to_string())
+        .map_err(|_| CallError::Failed)
 }
 
 pub(super) async fn query(state: &AppState, args: Value) -> Result<Value> {
@@ -84,26 +91,25 @@ pub(super) async fn query(state: &AppState, args: Value) -> Result<Value> {
         .transpose()?
         .unwrap_or_default();
     let include_info_base = args["include_info_base"].as_bool().unwrap_or(true);
-    let Some(text) = args["query"]
-        .as_str()
-        .map(str::trim)
-        .filter(|q| !q.is_empty())
-    else {
+    let Some(text) = args["query"].as_str().map(str::trim) else {
         if features.is_some() || !scopes.is_empty() || !include_info_base {
-            return Err("Condition query does not accept features or Source scopes".into());
+            return Err(CallError::InvalidArguments);
         }
         return query_conditions(core, &args, filters, count).await;
     };
+    if text.is_empty() {
+        return Err(CallError::InvalidArguments);
+    }
     let features = features
         .filter(|features| !features.is_empty())
-        .ok_or("Text query requires features")?;
+        .ok_or(CallError::InvalidArguments)?;
     if count > 50 || !args["cursor"].is_null() {
-        return Err("Text query requires limit 1..=50 and does not accept cursor".into());
+        return Err(CallError::InvalidArguments);
     }
     if (!scopes.is_empty() && !features.contains(&Feature::Lexical))
         || (!include_info_base && (scopes.is_empty() || features.len() != 1 || filters.is_some()))
     {
-        return Err("Source scopes require lexical; Source-only queries omit Block filters and other features".into());
+        return Err(CallError::InvalidArguments);
     }
     let request = FeatureQuery {
         query: text.into(),
@@ -112,7 +118,9 @@ pub(super) async fn query(state: &AppState, args: Value) -> Result<Value> {
         filters: filters.clone(),
         profile: None,
     };
-    request.validate().map_err(|error| error.to_string())?;
+    request
+        .validate()
+        .map_err(|_| CallError::InvalidArguments)?;
     let (local, source_results) = tokio::join!(
         async {
             if include_info_base {
@@ -124,7 +132,7 @@ pub(super) async fn query(state: &AppState, args: Value) -> Result<Value> {
         query_sources(state, scopes, text, count),
     );
     let mut payload = json!({"results":[],"errors":[]});
-    if let Some(result) = local.map_err(|error| error.to_string())? {
+    if let Some(result) = local.map_err(|_| CallError::Failed)? {
         payload["results"] = json!(result.items);
         payload["errors"] = json!(result.errors);
         if result.empty_lexical {
@@ -149,10 +157,17 @@ async fn query_conditions(
 ) -> Result<Value> {
     let filters = filters
         .filter(|f| f.resolver.is_some() || f.storage.is_some())
-        .ok_or("Filters required")?;
+        .ok_or(CallError::InvalidArguments)?;
+    if filters
+        .resolver
+        .as_ref()
+        .is_some_and(|predicate| predicate.eq.trim().is_empty())
+    {
+        return Err(CallError::InvalidArguments);
+    }
     let scope = json!({"tool":"query","branch":"conditions","filters":filters});
     let key = after(args, &scope)?
-        .map(|k| k.as_i64().ok_or("Invalid cursor"))
+        .map(|k| k.as_i64().ok_or(CallError::InvalidArguments))
         .transpose()?;
     let mut rows = core
         .discover_blocks(
@@ -162,7 +177,7 @@ async fn query_conditions(
             count as i64,
         )
         .await
-        .map_err(|_| "Metadata query failed")?;
+        .map_err(|_| CallError::Failed)?;
     for row in &mut rows {
         row["entity"] = json!(format!("block:{}", row["id"]));
     }
@@ -189,13 +204,19 @@ async fn query_sources(
 async fn query_source(state: &AppState, scope: SourceScope, text: &str, limit: usize) -> Value {
     let reference = format!("block:{}", scope.block);
     let error = |code, message| json!({"source":reference,"error":{"code":code,"message":message}});
-    if text.chars().count() > 512 {
-        return error("invalid_arguments", "Source query exceeds 512 characters");
-    }
-    let source = match state.core.source_for_block(scope.block).await {
-        Ok(Some(source)) => source,
+    let Ok(id) = i32::try_from(scope.block) else {
+        return error("failed", "Source search failed");
+    };
+    match state.core.block_get(id).await {
+        Ok(Some(block)) if block.resolver == SOURCE_RESOLVER_ID => {}
+        Ok(Some(_)) => return error("unavailable", "Text search is unavailable"),
         Ok(None) => return error("not_found", "Source anchor does not exist"),
-        Err(_) => return error("failed", "Source lookup failed"),
+        Err(_) => return error("unavailable", "Source search unavailable"),
+    }
+    let source = match state.core.source_for_block(id).await {
+        Ok(Some(source)) => source,
+        Ok(None) => return error("unavailable", "Text search is unavailable"),
+        Err(_) => return error("unavailable", "Source search unavailable"),
     };
     let Ok(Some(registration)) = state.source_registry.get(&source.type_) else {
         return error(
@@ -203,9 +224,6 @@ async fn query_source(state: &AppState, scope: SourceScope, text: &str, limit: u
             "Source text search is unavailable on this Peer",
         );
     };
-    if limit > 20 {
-        return error("invalid_arguments", "Source search limit must be 1..=20");
-    }
     let result = tokio::time::timeout(
         Duration::from_secs(15),
         registration
@@ -216,18 +234,23 @@ async fn query_source(state: &AppState, scope: SourceScope, text: &str, limit: u
     match result {
         Ok(Ok(page)) => {
             let mut result = json!(page);
-            if page.hits.len() > limit || result.to_string().len() > 12 * 1024 {
+            if !page.within_budget(limit) || result.to_string().len() > 12 * 1024 {
                 return error("invalid_result", "Source result exceeds its budget");
             }
             result["source"] = json!(reference);
             result
         }
-        Ok(Err(Error::InvalidInput(_))) => error("invalid_arguments", "Invalid Source options"),
-        Ok(Err(Error::Unavailable(_) | Error::Unsupported(_))) => error(
-            "unavailable",
-            "Source text search is unavailable on this Peer",
-        ),
-        Ok(Err(_)) => error("failed", "Source text search failed"),
-        Err(_) => error("timeout", "Source text search timed out"),
+        Ok(Err(SourceSearchError::InvalidArguments)) => {
+            error("invalid_arguments", "Invalid Source options")
+        }
+        Ok(Err(SourceSearchError::InvalidResult)) => {
+            error("invalid_result", "Source result exceeds its budget")
+        }
+        Ok(Err(SourceSearchError::Unavailable)) => {
+            error("unavailable", "Source text search failed")
+        }
+        Ok(Err(SourceSearchError::Timeout)) | Err(_) => {
+            error("timeout", "Source text search timed out")
+        }
     }
 }

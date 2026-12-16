@@ -7,7 +7,7 @@ mod resolver;
 mod schema;
 mod session;
 use async_trait::async_trait;
-use inkcre_core::Core;
+use inkcre_core::{Core, source::SOURCE_SEARCH_METHOD};
 use inkcre_extension_sdk::{
     Capabilities, ContentContract, ContentKind, Descriptor, Extension, HttpAuth, HttpBody,
     HttpHeader, HttpIngress, HttpPathMatch, HttpRequest, HttpResponse, HttpRoute, PROTOCOL_VERSION,
@@ -18,6 +18,77 @@ use schema::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchRequest {
+    source: i32,
+    type_id: String,
+    arguments: SearchInput,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchInput {
+    query: String,
+    limit: usize,
+    #[serde(default = "inbox")]
+    mailbox: String,
+}
+
+fn inbox() -> String {
+    "INBOX".into()
+}
+
+async fn source_search(core: &Core, input: Value, defaults: &Exclusions) -> Result<Value> {
+    let invalid = || RpcError::new("invalid_arguments", "Invalid Source options");
+    let unavailable = || RpcError::new("unavailable", "Source search failed");
+    let request: SearchRequest = serde_json::from_value(input).map_err(|_| invalid())?;
+    let mut arguments = request.arguments;
+    arguments.query = arguments.query.trim().to_owned();
+    if !(1..=20).contains(&arguments.limit)
+        || !(1..=512).contains(&arguments.query.chars().count())
+        || arguments.query.chars().any(|c| c.is_ascii_control())
+        || !(1..=512).contains(&arguments.mailbox.chars().count())
+        || arguments.mailbox.chars().any(|c| c.is_ascii_control())
+    {
+        return Err(invalid());
+    }
+    let source = core
+        .source_get(request.source)
+        .await
+        .map_err(|_| unavailable())?
+        .filter(|source| source.type_ == SOURCE && source.type_ == request.type_id)
+        .ok_or_else(unavailable)?;
+    let setup = Config::parse(source.config).map_err(|_| unavailable())?;
+    let state: State = if source.state.is_null() {
+        State::default()
+    } else {
+        serde_json::from_value(source.state).map_err(|_| unavailable())?
+    };
+    if state
+        .binding
+        .is_some_and(|binding| binding != setup.binding())
+    {
+        return Err(unavailable());
+    }
+    let exclusions = setup.excluded_mailboxes.unwrap_or_else(|| defaults.clone());
+    let result = tokio::task::spawn_blocking(move || {
+        let timeout = std::time::Duration::from_secs(4);
+        adapter::Adapter::connect_with_timeout(&setup.parameters, timeout, timeout)?.search(
+            &arguments.mailbox,
+            &arguments.query,
+            arguments.limit,
+            &exclusions,
+        )
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|_| unavailable())?;
+    serde_json::to_value(result)
+        .map_err(|_| RpcError::new("invalid_result", "Source search result cannot be encoded"))
+}
+
 type Result<T> = std::result::Result<T, RpcError>;
 fn fail(message: &str) -> RpcError {
     RpcError::new("mail_error", message)
@@ -81,7 +152,7 @@ impl Extension for Mail {
             sdk_version: SDK_VERSION.parse().expect("static SDK"),
             protocol_version: PROTOCOL_VERSION,
             config_schema: schema::<ExtensionConfig>(),
-            methods: vec!["materialize_mime_part".into()],
+            methods: vec!["materialize_mime_part".into(), SOURCE_SEARCH_METHOD.into()],
             capabilities: Capabilities {
                 passive_knowledge: true,
                 resolvers,
@@ -181,6 +252,10 @@ impl Extension for Mail {
             .map(Into::into)
     }
     async fn invoke(&mut self, method: &str, input: Value) -> Result<Value> {
+        if method == SOURCE_SEARCH_METHOD {
+            return source_search(self.core()?, input, &self.config.default_excluded_mailboxes)
+                .await;
+        }
         if method != "materialize_mime_part" {
             return Err(fail("Unknown Mail method"));
         }
