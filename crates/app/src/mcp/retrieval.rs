@@ -105,18 +105,26 @@ pub(super) async fn query(state: &AppState, args: Value) -> Result<Value> {
     {
         return Err("Source scopes require lexical; Source-only queries omit Block filters and other features".into());
     }
+    let request = FeatureQuery {
+        query: text.into(),
+        features,
+        limit: count,
+        filters: filters.clone(),
+        profile: None,
+    };
+    request.validate().map_err(|error| error.to_string())?;
+    let (local, source_results) = tokio::join!(
+        async {
+            if include_info_base {
+                core.query_features(request).await.map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+        query_sources(state, scopes, text, count),
+    );
     let mut payload = json!({"results":[],"errors":[]});
-    if include_info_base {
-        let result = core
-            .query_features(FeatureQuery {
-                query: text.into(),
-                features,
-                limit: count,
-                filters: filters.clone(),
-                profile: None,
-            })
-            .await
-            .map_err(|error| error.to_string())?;
+    if let Some(result) = local.map_err(|error| error.to_string())? {
         payload["results"] = json!(result.items);
         payload["errors"] = json!(result.errors);
         if result.empty_lexical {
@@ -127,12 +135,8 @@ pub(super) async fn query(state: &AppState, args: Value) -> Result<Value> {
             );
         }
     }
-    if !scopes.is_empty() {
-        let mut results = Vec::with_capacity(scopes.len());
-        for scope in scopes {
-            results.push(query_source(state, scope, text, count).await);
-        }
-        payload["source_results"] = json!(results);
+    if !source_results.is_empty() {
+        payload["source_results"] = json!(source_results);
     }
     Ok(payload)
 }
@@ -163,6 +167,23 @@ async fn query_conditions(
         row["entity"] = json!(format!("block:{}", row["id"]));
     }
     Ok(page(rows, count, scope))
+}
+
+async fn query_sources(
+    state: &AppState,
+    scopes: Vec<SourceScope>,
+    text: &str,
+    limit: usize,
+) -> Vec<Value> {
+    let mut tasks = tokio::task::JoinSet::new();
+    for (index, scope) in scopes.into_iter().enumerate() {
+        let state = state.clone();
+        let text = text.to_owned();
+        tasks.spawn(async move { (index, query_source(&state, scope, &text, limit).await) });
+    }
+    let mut results = tasks.join_all().await;
+    results.sort_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
 }
 
 async fn query_source(state: &AppState, scope: SourceScope, text: &str, limit: usize) -> Value {

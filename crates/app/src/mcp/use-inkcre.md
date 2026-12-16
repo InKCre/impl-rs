@@ -1,26 +1,16 @@
 ---
 name: use-inkcre
-description: Use InKCre when information the human collected earlier could improve the quality or efficiency of the current productive or creative work.
+description: 当用户过去收集的信息能提升当前工作质量或效率时，使用 InKCre。
 ---
 
-# Use InKCre
+# 使用 InKCre
 
-Consult prior decisions, preferences or examples when they can improve the task,
-even without an explicit search request. Skip unrelated lookups.
+如果以往的决定、偏好或实例能帮助当前任务，即使没有明确的搜索请求，也可以查阅。跳过无关检索。
 
-Use Blocks and directed Relations as evidence. Keep provenance and separate
-observations from your own conclusions.
+把 Block 和有方向的 Relation 当作证据，保留出处，并区分观察与自己的结论。
 
-## Choose the retrieval operation
+## 选择检索方式
 
-- Use `query` with explicit `features` (`lexical`, `semantic`, or both) to compare
-  precomputed features. Check each result's score and reasons, plus coverage
-  and feature errors when present. Source results describe live lookups.
-- Use `expand_entities` and `find_path` to inspect graph structure. Use
-  `run_retrieval_program` with a `propagate` step to score reachable Blocks
-  and retain the contributing seed and relation path.
-- Use a retrieval program to compose `seed`, `feature`, `propagate`,
-  `expand`, `fuse`, and `filter`. When choosing the next operation after
-  inspecting intermediate results, record the actual operations, inputs,
-  entity references, reasons, and any limit or fallback from each call.
-  Treat a limit as partial evidence and open important entities to verify them.
+- 用 `query` 显式选择 `features`（`lexical`、`semantic` 或二者）比较预计算特征。保留每条结果的分数与理由，同时查看覆盖信息和特征错误。Source 结果来自实时查询。
+- 用 `expand_entities` 和 `find_path` 查看图结构。要沿关系为可达 Block 评分，用 `run_retrieval_program` 的 `propagate` 步骤，并保留贡献最大的种子和路径。
+- 用检索程序组合 `seed`、`feature`、`propagate`、`expand`、`fuse` 和 `filter`。根据中间结果决定下一步时，记录每次实际操作、输入、实体引用、命中理由，以及预算触顶或回退状态。达到预算时按部分结果解读，并打开重要实体核对。
