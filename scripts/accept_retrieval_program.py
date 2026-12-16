@@ -137,7 +137,10 @@ class RetrievalJourney(Journey):
     def check_discovery(self):
         document = self.request("GET", "/openapi.json", token=False)
         responses = document["paths"]["/retrieval/programs"]["post"]["responses"]
-        if not all("application/json" in responses[status]["content"] for status in ("200", "422")):
+        if not all(
+            isinstance(responses[status]["content"]["application/json"]["schema"], dict)
+            for status in ("200", "422")
+        ):
             raise RuntimeError("OpenAPI 缺少检索程序响应合同")
         tool = self.request("GET", "/api/v1/agent-tools/run_retrieval_program")
         compare(tool, {"id": "run_retrieval_program"}, "agent.program_tool")

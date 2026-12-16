@@ -211,7 +211,6 @@ fn build() -> Value {
     }
     let programs = "/retrieval/programs";
     doc.json::<core::retrieval_program::Request>(programs, "post", 200);
-    doc.typed::<core::retrieval_program::ProgramResult>(programs, "post", 200);
     doc.paths[programs]["post"]["responses"]["422"] = json!({
         "description":"Invalid retrieval program",
         "content":{"application/json":{"schema":{
@@ -484,6 +483,7 @@ fn responses(doc: &mut Document) {
             }
         }
     }
+    doc.typed::<core::retrieval_program::ProgramResult>("/retrieval/programs", "post", 200);
     for (path, method, status) in [("/blocks", "post", 201), ("/blocks/{block_id}", "get", 200)] {
         doc.typed::<core::Block>(path, method, status);
     }
