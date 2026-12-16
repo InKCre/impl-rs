@@ -209,6 +209,19 @@ fn build() -> Value {
     for path in ["/semantic-retrieval", "/retrieval/semantic"] {
         doc.json::<core::semantic::Request>(path, "post", 200);
     }
+    let programs = "/retrieval/programs";
+    doc.json::<core::retrieval_program::Request>(programs, "post", 200);
+    doc.typed::<core::retrieval_program::ProgramResult>(programs, "post", 200);
+    doc.paths[programs]["post"]["responses"]["422"] = json!({
+        "description":"Invalid retrieval program",
+        "content":{"application/json":{"schema":{
+            "type":"object","required":["error"],"properties":{"error":{
+                "type":"object","required":["code","message"],"properties":{
+                    "code":{"const":"invalid_arguments"},"message":{"type":"string"}
+                }
+            }}
+        }}}
+    });
     for path in [
         "/blocks/{block_id}",
         "/blocks/recent",

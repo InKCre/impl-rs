@@ -1,4 +1,5 @@
 mod delivery;
+mod retrieval;
 mod skills;
 mod tool_calls;
 use axum::{
@@ -82,7 +83,7 @@ async fn endpoint(
         "resources/read" => resource(&state.core, params["uri"].as_str().unwrap_or_default()).await,
         "tools/call" => {
             let payload = call(
-                &state.core,
+                &state,
                 params["name"].as_str().unwrap_or_default(),
                 params.get("arguments").cloned().unwrap_or(json!({})),
             )
@@ -117,16 +118,17 @@ async fn endpoint(
     .into_response()
 }
 fn tools() -> Vec<Value> {
-    [
+    let mut tools: Vec<_> = [
         ("meta_discover",json!({"collection":{"enum":["resolvers","source_types","storage_types","storages"]},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":["string","null"]}}),vec!["collection"]),
-        ("query",json!({"query":{"type":["string","null"]},"modes":{"type":["array","null"],"items":{"enum":["lexical","semantic"]}},"filters":{"type":["object","null"]},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":["string","null"]}}),vec![]),
         ("open_entities",json!({"entities":{"type":"array","items":{"type":"string"}}}),vec!["entities"]),
         ("read_blocks",json!({"blocks":{"type":"array","items":{"type":"integer"}},"content":{"enum":["raw","hydrated","solved"]}}),vec!["blocks"]),
         ("expand_entities",json!({"entities":{"type":"array","items":{"type":"string"}},"context_limit":{"type":"integer","minimum":1,"maximum":100},"direction":{"enum":["in","out","both"]}}),vec!["entities"]),
         ("find_path",json!({"from_block":{"type":"integer"},"to_block":{"type":"integer"},"max_hops":{"type":"integer","minimum":0,"maximum":8},"direction":{"enum":["in","out","both"]}}),vec!["from_block","to_block"]),
         ("resolver_methods",json!({"blocks":{"type":"array","items":{"type":"integer"}},"resolvers":{"type":"array","items":{"type":"string"}}}),vec![]),
         ("invoke_resolver_methods",json!({"calls":{"type":"array","items":{"type":"object","properties":{"block":{"type":"integer"},"method":{"type":"string"},"arguments":{"type":"object"}},"required":["block","method"],"additionalProperties":false}}}),vec!["calls"]),
-    ].into_iter().map(|(name,properties,required)|json!({"name":name,"description":name.replace('_'," "),"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":!matches!(name,"read_blocks"|"invoke_resolver_methods"),"destructiveHint":false,"openWorldHint":false}})).collect()
+    ].into_iter().map(|(name,properties,required)|json!({"name":name,"description":name.replace('_'," "),"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":!matches!(name,"read_blocks"|"invoke_resolver_methods"),"destructiveHint":false,"openWorldHint":false}})).collect();
+    tools.extend(retrieval::tools());
+    tools
 }
 fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|_| "Invalid arguments".into())
@@ -185,7 +187,8 @@ fn limit(args: &Value, max: usize) -> Result<usize> {
     }
     Ok(n)
 }
-async fn call(core: &Core, name: &str, args: Value) -> Result<ToolOutput> {
+async fn call(state: &AppState, name: &str, args: Value) -> Result<ToolOutput> {
+    let core = &state.core;
     let contract = tools()
         .into_iter()
         .find(|t| t["name"] == name)
@@ -194,7 +197,10 @@ async fn call(core: &Core, name: &str, args: Value) -> Result<ToolOutput> {
         .map_err(|_| "Invalid arguments")?;
     match name {
         "meta_discover" => discover(core, args).await.map(ToolOutput::plain),
-        "query" => query(core, args).await.map(ToolOutput::plain),
+        "query" => retrieval::query(state, args).await.map(ToolOutput::plain),
+        "run_retrieval_program" => retrieval::run_program(core, args)
+            .await
+            .map(ToolOutput::plain),
         _ => tool_calls::call(core, name, args).await,
     }
 }
@@ -236,132 +242,6 @@ async fn metadata_types(
         .await
         .map_err(|_| "Metadata unavailable")?;
     Ok(rows.into_iter().map(|(id,desc)|json!({"id":id,"description":desc.map(|s|s.chars().take(512).collect::<String>()),"registered_locally": kind == "storage_types" && core.knowledge().registry().storage(&id).is_ok()})).collect())
-}
-async fn query(core: &Core, args: Value) -> Result<Value> {
-    let count = limit(&args, 100)?;
-    if let Some(text) = args["query"].as_str().filter(|q| !q.trim().is_empty()) {
-        if count > 20 || !args["cursor"].is_null() {
-            return Err("Text query does not accept cursor".into());
-        }
-        let modes = args["modes"]
-            .as_array()
-            .filter(|m| {
-                !m.is_empty()
-                    && m.iter()
-                        .all(|v| matches!(v.as_str(), Some("lexical" | "semantic")))
-            })
-            .ok_or("Text query requires modes")?;
-        let filters = args.get("filters").cloned();
-        let mut results: Vec<Value> = Vec::new();
-        let mut seen_modes = std::collections::HashSet::new();
-        let mut errors = Vec::new();
-        for mode in modes {
-            if !seen_modes.insert(mode.as_str()) {
-                continue;
-            }
-            let result = if mode == "lexical" {
-                core.lexical_retrieve(parse(
-                    json!({"query":text,"limit":count,"filters":filters}),
-                )?)
-                .await
-                .map(|v| json!(v))
-            } else {
-                core.semantic_retrieve(parse(
-                    json!({"query":text,"options":{"limit":count,"filters":filters}}),
-                )?)
-                .await
-                .map(|v| json!(v))
-            };
-            match result {
-                Ok(value) => {
-                    for row in value["matches"].as_array().into_iter().flatten() {
-                        let reference = if mode == "lexical" {
-                            format!("block:{}", row["block"]["id"])
-                        } else {
-                            format!(
-                                "{}:{}",
-                                row["type"].as_str().unwrap_or("block"),
-                                row["entity"]["id"]
-                            )
-                        };
-                        let index = if let Some(index) =
-                            results.iter().position(|item| item["entity"] == reference)
-                        {
-                            index
-                        } else {
-                            results.push(json!({"entity":reference,"label":null,"evidence":[]}));
-                            results.len() - 1
-                        };
-                        let item = &mut results[index];
-                        let evidence = if mode == "lexical" {
-                            item["label"] = row["label"].clone();
-                            json!({"mode":mode,"rank":row["rank"],"kind":row["evidence"],"excerpt":row["excerpt"]})
-                        } else {
-                            if item["label"].is_null() {
-                                if row["type"] == "block" {
-                                    if let Some(id) = row["entity"]["id"]
-                                        .as_i64()
-                                        .and_then(|id| i32::try_from(id).ok())
-                                        && let Ok(label) = core.knowledge().label(id, false).await
-                                    {
-                                        item["label"] = json!(label);
-                                    }
-                                } else {
-                                    item["label"] = json!(format!(
-                                        "block:{} → {} → block:{}",
-                                        row["entity"]["from_"],
-                                        row["entity"]["content"]
-                                            .as_str()
-                                            .unwrap_or_default()
-                                            .chars()
-                                            .take(160)
-                                            .collect::<String>(),
-                                        row["entity"]["to_"]
-                                    ));
-                                }
-                            }
-                            json!({"mode":mode,"score":row["score"]})
-                        };
-                        item["evidence"]
-                            .as_array_mut()
-                            .ok_or("Invalid evidence")?
-                            .push(evidence);
-                    }
-                }
-                Err(_) => errors.push(json!({"mode":mode,"message":"Retrieval unavailable"})),
-            }
-        }
-        return Ok(json!({"results":results,"mode_errors":errors}));
-    }
-    if !args["modes"].is_null() {
-        return Err("Condition query does not accept modes".into());
-    }
-    let filters: inkcre_core::lexical::BlockFilters =
-        parse(args.get("filters").cloned().ok_or("Filters required")?)?;
-    if filters.resolver.is_none() && filters.storage.is_none() {
-        return Err("Filters required".into());
-    }
-    let mut projected_filters = json!(filters);
-    if let Some(fields) = projected_filters.as_object_mut() {
-        fields.retain(|_, value| !value.is_null());
-    }
-    let scope = json!({"tool":"query","branch":"conditions","filters":projected_filters});
-    let key = after(&args, &scope)?
-        .map(|k| k.as_i64().ok_or("Invalid cursor"))
-        .transpose()?;
-    let mut rows = core
-        .discover_blocks(
-            filters.resolver.as_ref().map(|p| p.eq.as_str()),
-            filters.storage.as_ref().map(|p| p.eq),
-            key,
-            count as i64,
-        )
-        .await
-        .map_err(|_| "Metadata query failed")?;
-    for row in &mut rows {
-        row["entity"] = json!(format!("block:{}", row["id"]));
-    }
-    Ok(page(rows, count, scope))
 }
 async fn block_value(core: &Core, id: i32, mode: &str) -> Result<ReadValue> {
     let block = core

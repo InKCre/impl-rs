@@ -209,6 +209,15 @@ impl Core {
         .await?)
     }
 
+    pub async fn source_for_block(&self, block: i32) -> Result<Option<Source>> {
+        Ok(sqlx::query_as(&format!(
+            "SELECT {SOURCE_COLUMNS} FROM inkcre.sources WHERE block=$1"
+        ))
+        .bind(block)
+        .fetch_optional(self.pool())
+        .await?)
+    }
+
     pub async fn sources(&self, limit: i64, cursor: Option<i32>) -> Result<Page<Source, i32>> {
         crate::graph::page_limit(limit)?;
         let mut items: Vec<Source> = sqlx::query_as(&format!("SELECT {SOURCE_COLUMNS} FROM inkcre.sources WHERE ($1::integer IS NULL OR id<$1) ORDER BY id DESC LIMIT $2"))
@@ -362,6 +371,36 @@ pub(crate) async fn validate_source_job_in(
     validate_config(&descriptor, &parameters.config, Some(command))
 }
 
+#[derive(Serialize)]
+pub struct SourceSearchHit {
+    pub locator: BTreeMap<String, SourceLocator>,
+    pub label: Option<String>,
+    pub excerpt: Option<String>,
+    pub timestamp: Option<DateTime<Utc>>,
+    pub block: Option<i32>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum SourceLocator {
+    Text(String),
+    Id(i64),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceSearchCoverage {
+    Complete,
+    Partial,
+}
+
+#[derive(Serialize)]
+pub struct SourceSearchPage {
+    pub hits: Vec<SourceSearchHit>,
+    pub coverage: SourceSearchCoverage,
+    pub scope: Option<String>,
+}
+
 #[async_trait]
 pub trait SourceHandler: Send + Sync {
     async fn can_handle(
@@ -373,6 +412,16 @@ pub trait SourceHandler: Send + Sync {
         Ok(true)
     }
     async fn collect(&self, context: JobContext, source: Source, config: Value) -> Result<()>;
+    async fn search_text(
+        &self,
+        _source: &Source,
+        _query: &str,
+        _limit: usize,
+        _options: Value,
+    ) -> Result<SourceSearchPage> {
+        Err(Error::Unavailable("Source text search"))
+    }
+
     async fn backfill(&self, _context: JobContext, _source: Source, _config: Value) -> Result<()> {
         Err(Error::Unsupported(
             "Source handler does not support backfill".into(),

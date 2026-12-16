@@ -1,18 +1,23 @@
 use super::{Runtime, Tool, ToolFailure};
-use crate::{Core, ai::FunctionTool, retrieval::Mode};
+use crate::{
+    Core, Error,
+    ai::FunctionTool,
+    retrieval_program::{FeatureQuery, Request},
+};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub fn register_builtin_tools(runtime: &mut Runtime, core: Core) -> crate::Result<()> {
-    runtime.register(Arc::new(ReadTool {
+    runtime.register(Arc::new(ReadTool { core: core.clone() }))?;
+    runtime.register(Arc::new(RetrievalTool {
         core: core.clone(),
-        retrieve: true,
+        program: false,
     }))?;
-    runtime.register(Arc::new(ReadTool {
+    runtime.register(Arc::new(RetrievalTool {
         core: core.clone(),
-        retrieve: false,
+        program: true,
     }))?;
     runtime.register(Arc::new(super::resolver_tool::ResolverTool(core.clone())))?;
     runtime.register(Arc::new(super::graph_tools::GraphTool {
@@ -27,7 +32,6 @@ pub fn register_builtin_tools(runtime: &mut Runtime, core: Core) -> crate::Resul
 }
 struct ReadTool {
     core: Core,
-    retrieve: bool,
 }
 fn failed(_: impl std::fmt::Display) -> ToolFailure {
     ToolFailure::Failed
@@ -35,18 +39,62 @@ fn failed(_: impl std::fmt::Display) -> ToolFailure {
 fn invalid() -> ToolFailure {
     ToolFailure::Actionable(json!({"error":"invalid_arguments"}))
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Retrieve {
-    query: String,
-    #[serde(default)]
-    mode: Mode,
-    #[serde(default = "twenty")]
-    limit: i64,
+struct RetrievalTool {
+    core: Core,
+    program: bool,
 }
-fn twenty() -> i64 {
-    20
+
+#[async_trait]
+impl Tool for RetrievalTool {
+    fn definition(&self) -> FunctionTool {
+        let (id, description, schema) = if self.program {
+            (
+                "run_retrieval_program",
+                "Run a read-only v1 retrieval program with explicit steps. Return ranked entities and their reasons.",
+                schemars::schema_for!(Request),
+            )
+        } else {
+            (
+                "retrieve",
+                "Find ranked entities by lexical and/or semantic features. Return scores, reasons and per-feature errors.",
+                schemars::schema_for!(FeatureQuery),
+            )
+        };
+        FunctionTool {
+            id: id.into(),
+            description: description.into(),
+            input_schema: schema.as_object().expect("tool schema object").clone(),
+        }
+    }
+
+    async fn invoke(&self, input: Value) -> std::result::Result<Value, ToolFailure> {
+        fn execution_error(error: Error) -> ToolFailure {
+            if matches!(error, Error::InvalidInput(_)) {
+                invalid()
+            } else {
+                failed(error)
+            }
+        }
+        if self.program {
+            let request: Request = serde_json::from_value(input).map_err(|_| invalid())?;
+            let result = self
+                .core
+                .run_retrieval_program(request.program)
+                .await
+                .map_err(execution_error)?;
+            serde_json::to_value(result).map_err(failed)
+        } else {
+            let query: FeatureQuery = serde_json::from_value(input).map_err(|_| invalid())?;
+            let result = self
+                .core
+                .query_features(query)
+                .await
+                .map_err(execution_error)?;
+            serde_json::to_value(result).map_err(failed)
+        }
+    }
 }
+
 fn one() -> i64 {
     1
 }
@@ -68,48 +116,14 @@ struct Selection {
 #[async_trait]
 impl Tool for ReadTool {
     fn definition(&self) -> FunctionTool {
-        let schema = if self.retrieve {
-            json!({"type":"object","additionalProperties":false,"required":["query"],"properties":{"query":{"type":"string"},"mode":{"enum":["lexical","semantic","hybrid"],"default":"hybrid"},"limit":{"type":"integer","minimum":1,"maximum":20,"default":20}}})
-        } else {
-            json!({"type":"object","additionalProperties":false,"properties":{"entities":{"type":"array","maxItems":20,"default":[],"items":{"type":"object","additionalProperties":false,"required":["type","id"],"properties":{"type":{"enum":["block","relation"]},"id":{"type":"integer"}}}},"random_count":{"type":"integer","minimum":1,"maximum":20,"default":1}}})
-        };
-        FunctionTool{id:if self.retrieve{"retrieve"}else{"get_entities"}.into(),description:if self.retrieve{"Retrieve lexical, semantic, or separate hybrid results for one query."}else{"Read persisted Blocks or Relations without resolving content. Null may indicate an incorrect entity type."}.into(),input_schema:schema.as_object().unwrap().clone()}
+        let schema = json!({"type":"object","additionalProperties":false,"properties":{"entities":{"type":"array","maxItems":20,"default":[],"items":{"type":"object","additionalProperties":false,"required":["type","id"],"properties":{"type":{"enum":["block","relation"]},"id":{"type":"integer"}}}},"random_count":{"type":"integer","minimum":1,"maximum":20,"default":1}}});
+        FunctionTool {
+            id: "get_entities".into(),
+            description: "Read persisted Blocks or Relations without resolving content. Null may indicate an incorrect entity type.".into(),
+            input_schema: schema.as_object().expect("tool schema object").clone(),
+        }
     }
     async fn invoke(&self, input: Value) -> std::result::Result<Value, ToolFailure> {
-        if self.retrieve {
-            let input: Retrieve = serde_json::from_value(input).map_err(|_| invalid())?;
-            if input.query.trim().is_empty() || !(1..=20).contains(&input.limit) {
-                return Err(invalid());
-            }
-            let branches = self
-                .core
-                .retrieve(&input.query, input.mode, input.limit)
-                .await;
-            let mut result = serde_json::Map::new();
-            if let Some(branch) = branches.lexical {
-                if let Ok(result) = &branch {
-                    self.core.record_event("inkcre.retrieval.candidates", json!({
-                        "inkcre.retrieval.method": "lexical",
-                        "inkcre.entity.block_ids": result.matches.iter().map(|m|m.block.id).collect::<Vec<_>>(),
-                        "inkcre.entity.relation_ids": [],
-                        "inkcre.retrieval.candidate_count": result.matches.len(),
-                    }).as_object().expect("metadata object").clone());
-                }
-                result.insert("lexical".into(),match branch{Err(error)=>json!({"error":"LexicalRetrievalError","message":error.to_string()}),Ok(branch)=>json!({"matches":branch.matches.into_iter().map(|m|json!({"entity":{"entity_type":"block","entity_id":m.block.id},"label":m.label,"excerpt":m.excerpt,"evidence":m.evidence,"rank":m.rank})).collect::<Vec<_>>()})});
-            }
-            if let Some(branch) = branches.semantic {
-                if let Ok(result) = &branch {
-                    self.core.record_event("inkcre.retrieval.candidates", json!({
-                        "inkcre.retrieval.method": "semantic",
-                        "inkcre.entity.block_ids": result.matches.iter().filter(|m|m.kind=="block").filter_map(|m|m.entity["id"].as_i64()).collect::<Vec<_>>(),
-                        "inkcre.entity.relation_ids": result.matches.iter().filter(|m|m.kind=="relation").filter_map(|m|m.entity["id"].as_i64()).collect::<Vec<_>>(),
-                        "inkcre.retrieval.candidate_count": result.matches.len(),
-                    }).as_object().expect("metadata object").clone());
-                }
-                result.insert("semantic".into(),match branch{Err(error)=>json!({"error":"SemanticRetrievalError","message":error.to_string()}),Ok(branch)=>json!({"profile":branch.profile,"metric":branch.metric,"matches":branch.matches.into_iter().map(|m|json!({"entity":{"entity_type":m.kind,"entity_id":m.entity["id"]},"score":m.score})).collect::<Vec<_>>()})});
-            }
-            return Ok(Value::Object(result));
-        }
         let input: Selection = serde_json::from_value(input).map_err(|_| invalid())?;
         if input.entities.len() > 20
             || !(1..=20).contains(&input.random_count)

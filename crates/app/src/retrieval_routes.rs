@@ -2,7 +2,7 @@ use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
 use inkcre_core::{
     lexical::{self, LexicalRequest, LexicalResult},
     peer::{DelegationError, HttpCapability, PeerHttpOptions},
-    semantic,
+    retrieval_program, semantic,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -31,6 +31,33 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/retrieval/lexical", post(retrieve_lexical))
         .route("/retrieval/semantic", post(retrieve_semantic))
+        .route("/retrieval/programs", post(run_program))
+}
+
+async fn run_program(
+    State(state): State<AppState>,
+    request: ApiResult<ApiJson<retrieval_program::Request>>,
+) -> ApiResult<Json<retrieval_program::ProgramResult>> {
+    let ApiJson(request) = request.map_err(|error| {
+        if error.status == StatusCode::UNPROCESSABLE_ENTITY {
+            ApiError::new(error.status, "invalid_arguments", error.message)
+        } else {
+            error
+        }
+    })?;
+    let result = state
+        .core
+        .run_retrieval_program(request.program)
+        .await
+        .map_err(|error| match error {
+            inkcre_core::Error::InvalidInput(message) => ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_arguments",
+                message,
+            ),
+            error => error.into(),
+        })?;
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]
