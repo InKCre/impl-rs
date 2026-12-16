@@ -19,6 +19,7 @@ pub mod lexical;
 pub mod observability;
 pub mod organization;
 pub mod retrieval;
+pub mod retrieval_program;
 pub mod semantic;
 pub mod sink;
 pub mod source;

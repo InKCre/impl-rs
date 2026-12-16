@@ -51,6 +51,12 @@ pub struct LexicalRequest {
 fn default_limit() -> i64 {
     20
 }
+#[derive(FromRow, Serialize)]
+pub struct ProjectionCoverage {
+    pub missing: bool,
+    pub stale: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LexicalMatch {
     pub block: Block,
@@ -155,8 +161,12 @@ impl LexicalRequest {
 }
 impl Core {
     pub async fn lexical_retrieve(&self, request: LexicalRequest) -> Result<LexicalResult> {
-        let query = request.query.trim();
         request.validate()?;
+        self.lexical_ranked(request).await
+    }
+
+    pub(crate) async fn lexical_ranked(&self, request: LexicalRequest) -> Result<LexicalResult> {
+        let query = request.query.trim();
         let resolver = request
             .filters
             .as_ref()
@@ -202,6 +212,27 @@ impl Core {
                 .collect(),
         })
     }
+    pub async fn lexical_projection_coverage(
+        &self,
+        filters: Option<&BlockFilters>,
+    ) -> Result<ProjectionCoverage> {
+        let resolver = filters
+            .and_then(|f| f.resolver.as_ref())
+            .map(|p| p.eq.as_str());
+        let storage = filters.and_then(|f| f.storage.as_ref()).map(|p| p.eq);
+        Ok(sqlx::query_as(
+            "SELECT coalesce(bool_or(r.block IS NULL), false) AS missing,
+                    coalesce(bool_or(r.block IS NOT NULL AND r.projected_block_updated_at
+                        IS DISTINCT FROM b.updated_at), false) AS stale
+             FROM inkcre.blocks b LEFT JOIN inkcre.block_lexical_records r ON r.block = b.id
+             WHERE ($1::text IS NULL OR b.resolver = $1) AND ($2::int IS NULL OR b.storage = $2)",
+        )
+        .bind(resolver)
+        .bind(storage)
+        .fetch_one(self.pool())
+        .await?)
+    }
+
     pub async fn lexical_maintain(
         &self,
         options: MaintenanceOptions,

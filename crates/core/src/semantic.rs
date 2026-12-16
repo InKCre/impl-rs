@@ -21,6 +21,11 @@ pub struct Profile {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
+pub(crate) struct RelationSimilarity {
+    profile: Profile,
+    vector: String,
+}
+
 #[derive(schemars::JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
@@ -193,20 +198,62 @@ impl Core {
             .await
             .map_err(ai_error)
     }
+    async fn embed_retrieval_query(&self, profile: &Profile, query: String) -> Result<String> {
+        let vectors = Ai::new(self.clone())
+            .map_err(ai_error)?
+            .embed(profile.ai_model, &[query], profile.dimensions as usize)
+            .await
+            .map_err(ai_error)?;
+        Ok(vector(&vectors[0]))
+    }
+
+    pub(crate) async fn relation_similarity_query(
+        &self,
+        id: Option<i64>,
+        query: &str,
+    ) -> Result<RelationSimilarity> {
+        let profile = self.selected_profile(id).await?;
+        let vector = self
+            .embed_retrieval_query(&profile, query.to_owned())
+            .await?;
+        Ok(RelationSimilarity { profile, vector })
+    }
+
+    pub(crate) async fn relation_similarities(
+        &self,
+        query: &RelationSimilarity,
+        relations: &[i32],
+    ) -> Result<std::collections::HashMap<i32, f64>> {
+        let values: Vec<(i32, f64)> = sqlx::query_as(
+            "SELECT r.id, 1 - (e.embedding <=> $1::vector)
+             FROM inkcre.relation_embeddings e
+             JOIN inkcre.relations r ON r.id = e.relation
+             JOIN inkcre.blocks f ON f.id = r.from_
+             JOIN inkcre.blocks t ON t.id = r.to_
+             WHERE r.id = ANY($2) AND e.profile = $3 AND e.updated_at >= $4
+               AND e.updated_at >= r.updated_at AND e.updated_at >= f.updated_at
+               AND e.updated_at >= t.updated_at AND vector_dims(e.embedding) = $5
+               AND vector_norm(e.embedding) > 0",
+        )
+        .bind(&query.vector)
+        .bind(relations)
+        .bind(query.profile.id)
+        .bind(query.profile.updated_at)
+        .bind(query.profile.dimensions)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(values
+            .into_iter()
+            .filter(|(_, cosine)| cosine.is_finite())
+            .map(|(id, cosine)| (id, (1.0 + cosine.clamp(-1.0, 1.0)) / 2.0))
+            .collect())
+    }
+
     pub async fn semantic_retrieve(&self, request: Request) -> Result<Retrieval> {
         request.validate()?;
         let options = request.options;
         let profile = self.selected_profile(request.profile).await?;
-        let vectors = Ai::new(self.clone())
-            .map_err(ai_error)?
-            .embed(
-                profile.ai_model,
-                &[request.query],
-                profile.dimensions as usize,
-            )
-            .await
-            .map_err(ai_error)?;
-        let query = vector(&vectors[0]);
+        let query = self.embed_retrieval_query(&profile, request.query).await?;
         let mut matches = Vec::new();
         let resolver = options
             .filters
