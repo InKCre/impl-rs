@@ -17,7 +17,6 @@ for lock in ("Cargo.lock", "vendor/ext-reg/runtimes/core-rs/Cargo.lock"):
 PYEND
 
 cargo fmt --all -- --check
-cargo check --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 

@@ -57,6 +57,11 @@ with tempfile.TemporaryDirectory(dir=root / ".runtime") as tmp:
     )
     j.env["INKCRE_PEER_LEASE_SECONDS"] = "3"
     j.env["TWITTER_X_MONKEY_JWT_LIFETIME_SECONDS"] = str(session_lifetime_seconds)
+    binary = options.extension_binary.resolve(strict=True)
+    wrapper = work / "twitter-wrapper"
+    wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(str(binary)) + "\n")
+    wrapper.chmod(0o700)
+    j.write_plugin_manifest(work / "twitter.json", wrapper, "inkcre/twitter", "0.1.0")
     db = psycopg.connect(dsn, autocommit=True)
     snapshot = db.execute(
         "SELECT config,state FROM inkcre.extensions WHERE name='inkcre/twitter'"
@@ -64,29 +69,6 @@ with tempfile.TemporaryDirectory(dir=root / ".runtime") as tmp:
     fd = os.open(recovery, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as output:
         json.dump({"config": snapshot[0], "state": snapshot[1], "peer": j.peer}, output)
-    binary = options.extension_binary.resolve(strict=True)
-    manifest = work / "twitter.json"
-    wrapper = work / "twitter-wrapper"
-    wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(str(binary)) + "\n")
-    wrapper.chmod(0o700)
-    import hashlib
-
-    manifest.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "name": "inkcre/twitter",
-                "version": "0.1.0",
-                "distribution": "rust_stdio",
-                "host_sdk": "core-rs",
-                "host_sdk_version": "^0.1",
-                "protocol_version": 1,
-                "executable": wrapper.name,
-                "sha256": hashlib.sha256(wrapper.read_bytes()).hexdigest(),
-            }
-        )
-    )
-    j.env["INKCRE_EXTENSION_MANIFESTS"] = str(manifest)
 
     def request(
         method, path, body=None, headers=None, cookie=None, peer=False, expected=200
