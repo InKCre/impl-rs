@@ -13,7 +13,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD},
 };
 use delivery::{ToolOutput, pointer_keys, project_links, python_json};
-use inkcre_core::{Core, knowledge::ReadValue, retrieval::MAX_PAGE_SIZE};
+use inkcre_core::{Core, knowledge::ReadValue, retrieval};
 
 use crate::routes::AppState;
 use serde_json::{Value, json};
@@ -124,7 +124,7 @@ fn description(name: &str) -> String {
     }
 }
 fn tools() -> Vec<Value> {
-    let limit = json!({"type":"integer","minimum":1,"maximum":MAX_PAGE_SIZE});
+    let limit = retrieval::page_size_schema();
     let cursor = json!({"type":["string","null"]});
     let strings = json!({"type":"array","items":{"type":"string"}});
     let blocks = json!({"type":"array","items":{"type":"integer"}});
@@ -179,18 +179,11 @@ fn number(v: &Value, key: &str) -> Result<i32> {
         .ok_or("Invalid entity ID".into())
 }
 fn page(rows: Vec<Value>, limit: usize, scope: Value) -> Value {
-    let more = rows.len() > limit;
-    let rows: Vec<_> = rows.into_iter().take(limit).collect();
-    let cursor = if more {
-        rows.last().map(|r| {
-            URL_SAFE.encode(
-                json!({"version":1,"scope":scope,"order":"id_asc","key":r["id"]}).to_string(),
-            )
-        })
-    } else {
-        None
-    };
-    json!({"results":rows,"next_cursor":cursor})
+    let result = inkcre_core::Page::from_lookahead(rows, limit as i64, |row| {
+        URL_SAFE
+            .encode(json!({"version":1,"scope":scope,"order":"id_asc","key":row["id"]}).to_string())
+    });
+    json!({"results":result.items,"next_cursor":result.next_cursor})
 }
 fn after(args: &Value, scope: &Value) -> Result<Option<Value>> {
     let Some(cursor) = args["cursor"].as_str() else {
@@ -216,15 +209,11 @@ fn after(args: &Value, scope: &Value) -> Result<Option<Value>> {
     }
     Ok(Some(v["key"].clone()))
 }
-fn limit(args: &Value) -> Result<usize> {
-    let n = args
-        .get("limit")
-        .map_or(Some(20), Value::as_u64)
-        .ok_or("Invalid limit")? as usize;
-    if n == 0 || n > MAX_PAGE_SIZE as usize {
-        return Err("Invalid limit".into());
-    }
-    Ok(n)
+// The tool schema checks the range before dispatch.
+fn page_size(args: &Value, field: &str) -> Result<i64> {
+    args.get(field)
+        .map_or(Some(retrieval::default_page_size()), Value::as_i64)
+        .ok_or_else(|| "Invalid limit".into())
 }
 async fn call(core: &Core, name: &str, args: Value) -> Result<ToolOutput> {
     let contract = tools()
@@ -244,7 +233,7 @@ async fn discover(core: &Core, args: Value) -> Result<Value> {
     let collection = args["collection"].as_str().ok_or("Invalid collection")?;
     let scope = json!({"tool":"meta_discover","collection":collection});
     let after = after(&args, &scope)?;
-    let count = limit(&args)?;
+    let count = page_size(&args, "limit")? as usize;
     let rows=match collection {
         "resolvers"=>core.knowledge().registry().resolvers().map_err(|_|"Registry unavailable")?.into_iter().filter(|r|after.as_ref().is_none_or(|a|a.as_str().is_some_and(|a|r.id.as_str()>a))).take(count+1).map(|r|json!({"id":r.id,"description":r.description.chars().take(512).collect::<String>(),"registered_locally":true})).collect(),
         "storages"=>{let key=after.map(|a|a.as_i64().ok_or("Invalid cursor")).transpose()?;let rows:Vec<(i32,String,Option<String>)>=sqlx_query_storages(core,key,count).await?;rows.into_iter().map(|(id,kind,name)|json!({"id":id,"type":kind,"nickname":name})).collect()},
@@ -309,10 +298,10 @@ async fn text_page(core: &Core, args: &Value, text: &str, count: usize) -> Resul
         Ok(page) => page,
         Err(inkcre_core::Error::InvalidInput(_)) => return Err("Invalid text query".into()),
         Err(_) => {
-            if !matches!(mode, Mode::Semantic) {
+            if mode.includes_lexical() {
                 unavailable("lexical");
             }
-            if !matches!(mode, Mode::Lexical) {
+            if mode.includes_semantic() {
                 unavailable("semantic");
             }
             return Ok(json!({"results":[],"mode_errors":errors,"next_cursor":null}));
@@ -369,7 +358,7 @@ async fn text_page(core: &Core, args: &Value, text: &str, count: usize) -> Resul
 }
 
 async fn query(core: &Core, args: Value) -> Result<Value> {
-    let count = limit(&args)?;
+    let count = page_size(&args, "limit")? as usize;
     if let Some(text) = args["query"].as_str().filter(|q| !q.trim().is_empty()) {
         return text_page(core, &args, text, count).await;
     }

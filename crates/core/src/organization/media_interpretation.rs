@@ -180,7 +180,7 @@ impl Core {
         let Some(config) = configuration(self).await? else {
             return Ok(Report::default());
         };
-        let mut candidates: Vec<Block> = sqlx::query_as(
+        let candidates: Vec<Block> = sqlx::query_as(
             r#"SELECT b.id,b.storage,b.resolver,b.content,b.created_at,b.updated_at
                  FROM inkcre.blocks b
                 WHERE b.resolver=ANY($1)
@@ -201,12 +201,12 @@ impl Core {
         .bind(MEDIA_BATCH + 1)
         .fetch_all(self.pool())
         .await?;
-        let mut report = Report::default();
-        if candidates.len() > MEDIA_BATCH as usize {
-            candidates.pop();
-            report.next_after_block = candidates.last().map(|block| block.id);
-        }
-        for block in candidates {
+        let page = crate::Page::from_lookahead(candidates, MEDIA_BATCH, |block| block.id);
+        let mut report = Report {
+            next_after_block: page.next_cursor,
+            ..Report::default()
+        };
+        for block in page.items {
             report.selected += 1;
             let modality = modality(&block.resolver).expect("selected media Resolver");
             let agent = config.agent(modality);

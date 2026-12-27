@@ -1,6 +1,6 @@
 use crate::{
     error::{ApiError, ApiJson, ApiPath, ApiQuery, ApiResult},
-    routes::AppState,
+    routes::{AppState, DirectoryPage},
 };
 use axum::{
     Json, Router,
@@ -89,30 +89,11 @@ async fn delete(State(state): State<AppState>, ApiPath(id): ApiPath<i64>) -> Api
         Err(ApiError::not_found("Agent not found"))
     }
 }
-#[derive(Deserialize)]
-struct ToolPage {
-    limit: Option<usize>,
-    cursor: Option<String>,
-}
 async fn tools(
     State(state): State<AppState>,
-    ApiQuery(page): ApiQuery<ToolPage>,
+    ApiQuery(page): ApiQuery<DirectoryPage>,
 ) -> ApiResult<Json<Value>> {
-    if page.limit == Some(0) {
-        return Err(ApiError::invalid("tool page limit must be positive"));
-    }
-    let mut tools = state
-        .agents
-        .tools()
-        .into_iter()
-        .filter(|tool| page.cursor.as_ref().is_none_or(|cursor| tool.id > *cursor))
-        .collect::<Vec<_>>();
-    let next = if page.limit.is_some_and(|n| tools.len() > n) {
-        tools.truncate(page.limit.unwrap_or_default());
-        tools.last().map(|t| t.id.clone())
-    } else {
-        None
-    };
+    let (tools, next) = page.entries(state.agents.tools(), |tool| &tool.id)?;
     Ok(Json(
         json!({"tools":tools.into_iter().map(|tool|json!({"id":tool.id,"description":tool.description})).collect::<Vec<_>>(),"next_cursor":next}),
     ))

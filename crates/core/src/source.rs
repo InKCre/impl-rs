@@ -180,16 +180,10 @@ impl Core {
         limit: i64,
         cursor: Option<&str>,
     ) -> Result<Page<SourceType, String>> {
-        crate::graph::page_limit(limit)?;
-        let mut items: Vec<SourceType> = sqlx::query_as(&format!("SELECT {TYPE_COLUMNS} FROM inkcre.sources_types WHERE ($1::text IS NULL OR id>$1) ORDER BY id LIMIT $2"))
+        crate::models::page_limit(limit)?;
+        let items: Vec<SourceType> = sqlx::query_as(&format!("SELECT {TYPE_COLUMNS} FROM inkcre.sources_types WHERE ($1::text IS NULL OR id>$1) ORDER BY id LIMIT $2"))
             .bind(cursor).bind(limit + 1).fetch_all(self.pool()).await?;
-        let next_cursor = if items.len() > limit as usize {
-            items.truncate(limit as usize);
-            items.last().map(|x| x.id.clone())
-        } else {
-            None
-        };
-        Ok(Page { items, next_cursor })
+        Ok(Page::from_lookahead(items, limit, |x| x.id.clone()))
     }
 
     pub async fn source_type_upsert(&self, descriptor: &SourceType) -> Result<()> {
@@ -210,16 +204,10 @@ impl Core {
     }
 
     pub async fn sources(&self, limit: i64, cursor: Option<i32>) -> Result<Page<Source, i32>> {
-        crate::graph::page_limit(limit)?;
-        let mut items: Vec<Source> = sqlx::query_as(&format!("SELECT {SOURCE_COLUMNS} FROM inkcre.sources WHERE ($1::integer IS NULL OR id<$1) ORDER BY id DESC LIMIT $2"))
+        crate::models::page_limit(limit)?;
+        let items: Vec<Source> = sqlx::query_as(&format!("SELECT {SOURCE_COLUMNS} FROM inkcre.sources WHERE ($1::integer IS NULL OR id<$1) ORDER BY id DESC LIMIT $2"))
             .bind(cursor).bind(limit + 1).fetch_all(self.pool()).await?;
-        let next_cursor = if items.len() > limit as usize {
-            items.truncate(limit as usize);
-            items.last().map(|x| x.id)
-        } else {
-            None
-        };
-        Ok(Page { items, next_cursor })
+        Ok(Page::from_lookahead(items, limit, |x| x.id))
     }
 
     pub async fn source_create(&self, input: SourceInput) -> Result<Source> {

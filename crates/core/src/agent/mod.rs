@@ -83,15 +83,9 @@ impl Core {
         if limit.is_some_and(|n| n <= 0 || n == i64::MAX) {
             return Err(Error::InvalidInput("invalid Agent page limit".into()));
         }
-        let mut items:Vec<Definition>=sqlx::query_as(&format!("SELECT {COLUMNS} FROM inkcre.agents WHERE ($1::bigint IS NULL OR id>$1) ORDER BY id LIMIT $2"))
+        let items:Vec<Definition>=sqlx::query_as(&format!("SELECT {COLUMNS} FROM inkcre.agents WHERE ($1::bigint IS NULL OR id>$1) ORDER BY id LIMIT $2"))
    .bind(cursor).bind(limit.map(|n|n+1)).fetch_all(self.pool()).await?;
-        let next_cursor = if limit.is_some_and(|n| items.len() as i64 > n) {
-            items.pop();
-            items.last().map(|r| r.id)
-        } else {
-            None
-        };
-        Ok(Page { items, next_cursor })
+        Ok(Page::from_lookahead(items, limit, |r| r.id))
     }
     pub async fn agent_create(&self, mut form: Form) -> Result<Definition> {
         form.validate()?;

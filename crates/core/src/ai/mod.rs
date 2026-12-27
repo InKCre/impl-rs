@@ -148,7 +148,7 @@ impl Core {
         if limit.is_some_and(|limit| limit <= 0 || limit == i64::MAX) {
             return Err(Error::Invalid("invalid model page limit"));
         }
-        let mut rows: Vec<ModelRow> = sqlx::query_as(&format!(
+        let rows: Vec<ModelRow> = sqlx::query_as(&format!(
             "SELECT {MODEL_COLUMNS} FROM inkcre.ai_models \
              WHERE ($1::bigint IS NULL OR id>$1) ORDER BY id LIMIT $2"
         ))
@@ -156,16 +156,8 @@ impl Core {
         .bind(limit.map(|limit| limit + 1))
         .fetch_all(self.pool())
         .await?;
-        let next_cursor = if limit.is_some_and(|limit| rows.len() as i64 > limit) {
-            rows.pop();
-            rows.last().map(|row| row.id)
-        } else {
-            None
-        };
-        Ok(Page {
-            items: rows.into_iter().map(Into::into).collect(),
-            next_cursor,
-        })
+        let items = rows.into_iter().map(Model::from).collect();
+        Ok(Page::from_lookahead(items, limit, |model| model.id))
     }
 }
 

@@ -107,6 +107,34 @@ pub struct Page<T, C> {
     pub next_cursor: Option<C>,
 }
 
+/// Input bound for the resource lists with a required page size.
+pub(crate) fn page_limit(limit: i64) -> crate::Result<()> {
+    if !(1..=1000).contains(&limit) {
+        return Err(crate::Error::InvalidInput("limit must be 1..=1000".into()));
+    }
+    Ok(())
+}
+
+impl<T, C> Page<T, C> {
+    /// The caller validates the limit and fetches one extra row in cursor order.
+    /// Resume after the last delivered row, never after the extra row.
+    pub fn from_lookahead(
+        mut items: Vec<T>,
+        limit: impl Into<Option<i64>>,
+        key: impl FnOnce(&T) -> C,
+    ) -> Self {
+        let next_cursor = if let Some(limit) = limit.into()
+            && items.len() as i64 > limit
+        {
+            items.truncate(limit as usize);
+            items.last().map(key)
+        } else {
+            None
+        };
+        Self { items, next_cursor }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Admission {
     pub revision: String,

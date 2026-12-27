@@ -237,6 +237,32 @@ pub(crate) fn legacy_uri(uri: &axum::http::Uri) -> bool {
     uri.path() == "/api/v1" || uri.path().starts_with("/api/v1/")
 }
 
+/// In-memory directories use exact ascending names, independent of registration order.
+#[derive(Deserialize)]
+pub(crate) struct DirectoryPage {
+    limit: Option<usize>,
+    cursor: Option<String>,
+}
+
+impl DirectoryPage {
+    pub(crate) fn entries<T>(
+        self,
+        mut values: Vec<T>,
+        key: impl Fn(&T) -> &str,
+    ) -> ApiResult<(Vec<T>, Option<String>)> {
+        if self.limit == Some(0) {
+            return Err(ApiError::invalid("limit must be positive"));
+        }
+        if let Some(cursor) = self.cursor {
+            values.retain(|value| key(value) > cursor.as_str());
+        }
+        values.sort_by(|left, right| key(left).cmp(key(right)));
+        let limit = self.limit.and_then(|size| i64::try_from(size).ok());
+        let page = Page::from_lookahead(values, limit, |row| key(row).to_owned());
+        Ok((page.items, page.next_cursor))
+    }
+}
+
 pub(crate) async fn resource_page<T, C, F, Fut>(
     uri: &axum::http::Uri,
     name: &str,

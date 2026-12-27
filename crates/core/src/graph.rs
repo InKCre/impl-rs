@@ -77,13 +77,6 @@ pub struct EntityRecords {
 const BLOCK_COLUMNS: &str = "id,storage,resolver,content,created_at,updated_at";
 const RELATION_COLUMNS: &str = "id,from_,to_,content,updated_at";
 
-pub(crate) fn page_limit(limit: i64) -> Result<()> {
-    if !(1..=1000).contains(&limit) {
-        return Err(Error::InvalidInput("limit must be 1..=1000".into()));
-    }
-    Ok(())
-}
-
 fn validate_block(input: &BlockInput) -> Result<()> {
     if input.resolver.trim().is_empty() {
         return Err(Error::InvalidInput("resolver must not be empty".into()));
@@ -223,16 +216,10 @@ impl Core {
         .await?)
     }
     pub async fn blocks_recent(&self, limit: i64, cursor: Option<i32>) -> Result<Page<Block, i32>> {
-        page_limit(limit)?;
-        let mut items:Vec<Block> = sqlx::query_as(&format!("SELECT {BLOCK_COLUMNS} FROM inkcre.blocks WHERE ($1::integer IS NULL OR id<$1) ORDER BY id DESC LIMIT $2"))
+        crate::models::page_limit(limit)?;
+        let items:Vec<Block> = sqlx::query_as(&format!("SELECT {BLOCK_COLUMNS} FROM inkcre.blocks WHERE ($1::integer IS NULL OR id<$1) ORDER BY id DESC LIMIT $2"))
             .bind(cursor).bind(limit+1).fetch_all(self.pool()).await?;
-        let next_cursor = if items.len() > limit as usize {
-            items.truncate(limit as usize);
-            items.last().map(|x| x.id)
-        } else {
-            None
-        };
-        Ok(Page { items, next_cursor })
+        Ok(Page::from_lookahead(items, limit, |x| x.id))
     }
 
     pub async fn recently_created_blocks(
@@ -302,16 +289,10 @@ impl Core {
         limit: i64,
         cursor: Option<i32>,
     ) -> Result<Page<Relation, i32>> {
-        page_limit(limit)?;
-        let mut items:Vec<Relation>=sqlx::query_as(&format!("SELECT {RELATION_COLUMNS} FROM inkcre.relations WHERE (from_=$1 OR to_=$1) AND ($2::integer IS NULL OR id<$2) ORDER BY id DESC LIMIT $3"))
+        crate::models::page_limit(limit)?;
+        let items:Vec<Relation>=sqlx::query_as(&format!("SELECT {RELATION_COLUMNS} FROM inkcre.relations WHERE (from_=$1 OR to_=$1) AND ($2::integer IS NULL OR id<$2) ORDER BY id DESC LIMIT $3"))
             .bind(id).bind(cursor).bind(limit+1).fetch_all(self.pool()).await?;
-        let next_cursor = if items.len() > limit as usize {
-            items.truncate(limit as usize);
-            items.last().map(|x| x.id)
-        } else {
-            None
-        };
-        Ok(Page { items, next_cursor })
+        Ok(Page::from_lookahead(items, limit, |x| x.id))
     }
 
     pub async fn incident_relations(&self, id: i32) -> Result<Vec<Relation>> {
@@ -330,19 +311,16 @@ impl Core {
         limit: i64,
         cursor: Option<i32>,
     ) -> Result<Option<Neighborhood>> {
-        page_limit(limit)?;
+        crate::models::page_limit(limit)?;
         if self.block_get(id).await?.is_none() {
             return Ok(None);
         }
-        let mut relations:Vec<Relation>=sqlx::query_as("SELECT r.id,r.from_,r.to_,r.content,r.updated_at FROM inkcre.relations r JOIN inkcre.blocks f ON f.id=r.from_ JOIN inkcre.blocks t ON t.id=r.to_ WHERE (($2='out' AND r.from_=$1) OR ($2='in' AND r.to_=$1) OR ($2='both' AND (r.from_=$1 OR r.to_=$1))) AND (cardinality($3::text[])=0 OR r.content=ANY($3)) AND ($4::integer IS NULL OR r.id<$4) ORDER BY r.id DESC LIMIT $5")
+        let relations:Vec<Relation>=sqlx::query_as("SELECT r.id,r.from_,r.to_,r.content,r.updated_at FROM inkcre.relations r JOIN inkcre.blocks f ON f.id=r.from_ JOIN inkcre.blocks t ON t.id=r.to_ WHERE (($2='out' AND r.from_=$1) OR ($2='in' AND r.to_=$1) OR ($2='both' AND (r.from_=$1 OR r.to_=$1))) AND (cardinality($3::text[])=0 OR r.content=ANY($3)) AND ($4::integer IS NULL OR r.id<$4) ORDER BY r.id DESC LIMIT $5")
             .bind(id).bind(direction.as_str()).bind(contents).bind(cursor).bind(limit+1).fetch_all(self.pool()).await?;
-        let truncated = relations.len() > limit as usize;
-        relations.truncate(limit as usize);
-        let next_cursor = if truncated {
-            relations.last().map(|r| r.id)
-        } else {
-            None
-        };
+        let Page {
+            items: relations,
+            next_cursor,
+        } = Page::from_lookahead(relations, limit, |relation| relation.id);
         let graph = self.assemble_graph(&[id], &relations).await?;
         if !graph.blocks.iter().any(|b| b.id == id) {
             return Ok(None);
@@ -350,7 +328,7 @@ impl Core {
         Ok(Some(Neighborhood {
             blocks: graph.blocks,
             relations: graph.relations,
-            truncated,
+            truncated: next_cursor.is_some(),
             next_cursor,
         }))
     }
@@ -620,9 +598,7 @@ async fn canonical_path_in(
             )
             .await?
         };
-        if matches!(expansion, PathExpansion::BudgetExceeded)
-            || explored.len() > options.max_explored_blocks as usize
-        {
+        if matches!(expansion, PathExpansion::BudgetExceeded) {
             return Ok(empty_path(PathOutcome::LimitReached));
         }
         if let PathExpansion::Complete(Some(meeting)) = expansion {
@@ -639,10 +615,10 @@ enum PathExpansion {
     BudgetExceeded,
 }
 #[derive(sqlx::FromRow)]
-struct PathRelation {
+struct PathStep {
     id: i32,
-    from_: Option<i32>,
-    to_: Option<i32>,
+    parent: i32,
+    neighbor: i32,
 }
 
 async fn expand_path_side(
@@ -653,49 +629,29 @@ async fn expand_path_side(
     reverse: bool,
     explored: &mut BTreeSet<i32>,
 ) -> Result<PathExpansion> {
-    let outward = matches!(options.direction, Direction::Out | Direction::Both);
-    let inward = matches!(options.direction, Direction::In | Direction::Both);
     let mut next = BTreeSet::new();
     let mut meeting = None;
     let mut best_hops = None;
     let frontier: Vec<_> = own.frontier.iter().copied().collect();
     for chunk in frontier.chunks(200) {
-        let members: BTreeSet<_> = chunk.iter().copied().collect();
-        let relations = path_frontier_relations(connection, chunk, options, reverse).await?;
-        for relation in relations {
-            let relation_id = relation.id;
-            let (Some(from), Some(to)) = (relation.from_, relation.to_) else {
+        for step in path_frontier_steps(connection, chunk, options, reverse).await? {
+            if own.steps.contains_key(&step.neighbor) {
                 continue;
-            };
-            let steps = if !reverse {
-                [
-                    (outward && members.contains(&from)).then_some((from, to)),
-                    (inward && members.contains(&to)).then_some((to, from)),
-                ]
-            } else {
-                [
-                    (outward && members.contains(&to)).then_some((to, from)),
-                    (inward && members.contains(&from)).then_some((from, to)),
-                ]
-            };
-            for (current, neighbor) in steps.into_iter().flatten() {
-                if own.steps.contains_key(&neighbor) {
-                    continue;
-                }
-                own.steps.insert(neighbor, Some((current, relation_id)));
-                explored.insert(neighbor);
-                if explored.len() > options.max_explored_blocks as usize {
-                    return Ok(PathExpansion::BudgetExceeded);
-                }
-                let depth = own.depths[&current] + 1;
-                own.depths.insert(neighbor, depth);
-                next.insert(neighbor);
-                if let Some(other_depth) = other.depths.get(&neighbor) {
-                    let hops = depth + other_depth;
-                    if hops <= options.max_hops && best_hops.is_none_or(|best| hops < best) {
-                        best_hops = Some(hops);
-                        meeting = Some(neighbor);
-                    }
+            }
+            explored.insert(step.neighbor);
+            if explored.len() > options.max_explored_blocks as usize {
+                return Ok(PathExpansion::BudgetExceeded);
+            }
+            own.steps
+                .insert(step.neighbor, Some((step.parent, step.id)));
+            let depth = own.depths[&step.parent] + 1;
+            own.depths.insert(step.neighbor, depth);
+            next.insert(step.neighbor);
+            if let Some(other_depth) = other.depths.get(&step.neighbor) {
+                let hops = depth + other_depth;
+                if hops <= options.max_hops && best_hops.is_none_or(|best| hops < best) {
+                    best_hops = Some(hops);
+                    meeting = Some(step.neighbor);
                 }
             }
         }
@@ -703,35 +659,40 @@ async fn expand_path_side(
     own.frontier = next;
     Ok(PathExpansion::Complete(meeting))
 }
-async fn path_frontier_relations(
+
+async fn path_frontier_steps(
     connection: &mut PgConnection,
     frontier: &[i32],
     options: &PathOptions,
     reverse: bool,
-) -> Result<Vec<PathRelation>> {
+) -> Result<Vec<PathStep>> {
     let outward = matches!(options.direction, Direction::Out | Direction::Both);
     let inward = matches!(options.direction, Direction::In | Direction::Both);
     let needs_from = if reverse { inward } else { outward };
     let needs_to = if reverse { outward } else { inward };
     let mut result = Vec::new();
-    let mut seen = BTreeSet::new();
-    for (enabled, endpoint) in [(needs_from, "from_"), (needs_to, "to_")] {
+    for (enabled, parent, neighbor) in [(needs_from, "from_", "to_"), (needs_to, "to_", "from_")] {
         if !enabled {
             continue;
         }
+        // The exploration budget counts Blocks. Select the newest proof of
+        // each neighbor first, then restore descending relation order for ties.
         let query = format!(
-            "SELECT id,from_,to_ FROM inkcre.relations WHERE {endpoint}=ANY($1) AND (cardinality($2::text[])=0 OR content=ANY($2)) ORDER BY id DESC LIMIT 10000"
+            "SELECT * FROM (
+                SELECT DISTINCT ON ({neighbor}) id, {parent} AS parent, {neighbor} AS neighbor
+                FROM inkcre.relations
+                WHERE {parent}=ANY($1) AND {neighbor} IS NOT NULL
+                  AND (cardinality($2::text[])=0 OR content=ANY($2))
+                ORDER BY {neighbor}, id DESC LIMIT $3
+            ) AS steps ORDER BY id DESC"
         );
-        let rows: Vec<PathRelation> = sqlx::query_as(&query)
+        let rows = sqlx::query_as::<_, PathStep>(&query)
             .bind(frontier)
             .bind(&options.contents)
+            .bind(i64::from(options.max_explored_blocks) + 1)
             .fetch_all(&mut *connection)
             .await?;
-        for relation in rows {
-            if seen.insert(relation.id) {
-                result.push(relation);
-            }
-        }
+        result.extend(rows);
     }
     Ok(result)
 }

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::{
     error::{ApiBytes, ApiError, ApiJson, ApiPath, ApiQuery, ApiResult},
-    routes::AppState,
+    routes::{AppState, DirectoryPage},
 };
 
 pub fn router() -> Router<AppState> {
@@ -60,41 +60,12 @@ pub fn discovery(legacy: bool) -> Router<AppState> {
     }
 }
 
-#[derive(Deserialize)]
-struct ResolverPage {
-    limit: Option<usize>,
-    cursor: Option<String>,
-}
-
-fn page_entries<T>(
-    mut values: Vec<T>,
-    page: ResolverPage,
-    key: impl Fn(&T) -> &str,
-) -> ApiResult<(Vec<T>, Option<String>)> {
-    if page.limit == Some(0) {
-        return Err(ApiError::invalid("limit must be positive"));
-    }
-    values.retain(|item| {
-        page.cursor
-            .as_deref()
-            .is_none_or(|cursor| key(item) > cursor)
-    });
-    values.sort_by(|left, right| key(left).cmp(key(right)));
-    let cursor = if let Some(limit) = page.limit.filter(|limit| values.len() > *limit) {
-        values.truncate(limit);
-        values.last().map(|value| key(value).to_owned())
-    } else {
-        None
-    };
-    Ok((values, cursor))
-}
-
 async fn canonical_resolvers(
     State(state): State<AppState>,
-    ApiQuery(page): ApiQuery<ResolverPage>,
+    ApiQuery(page): ApiQuery<DirectoryPage>,
 ) -> ApiResult<Json<Value>> {
     let values = state.core.knowledge().registry().resolvers()?;
-    let (values, cursor) = page_entries(values, page, |value| &value.id)?;
+    let (values, cursor) = page.entries(values, |value| &value.id)?;
     let rows: Vec<_> = values
         .into_iter()
         .map(|value| json!({"id":value.id,"description":value.description}))
@@ -105,7 +76,7 @@ async fn canonical_resolvers(
 async fn canonical_resolver_methods(
     State(state): State<AppState>,
     ApiPath(resolver): ApiPath<String>,
-    ApiQuery(page): ApiQuery<ResolverPage>,
+    ApiQuery(page): ApiQuery<DirectoryPage>,
 ) -> ApiResult<Json<Value>> {
     canonical_methods(&state, &resolver, page)
 }
@@ -113,7 +84,7 @@ async fn canonical_resolver_methods(
 async fn canonical_block_methods(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<i32>,
-    ApiQuery(page): ApiQuery<ResolverPage>,
+    ApiQuery(page): ApiQuery<DirectoryPage>,
 ) -> ApiResult<Json<Value>> {
     let reader = state.core.knowledge().reader(id).await?;
     canonical_methods(&state, &reader.block.resolver, page)
@@ -122,14 +93,14 @@ async fn canonical_block_methods(
 fn canonical_methods(
     state: &AppState,
     resolver: &str,
-    page: ResolverPage,
+    page: DirectoryPage,
 ) -> ApiResult<Json<Value>> {
     let methods = state
         .core
         .knowledge()
         .read_methods(resolver)
         .map_err(canonical_error)?;
-    let (methods, cursor) = page_entries(methods, page, |method| &method.name)?;
+    let (methods, cursor) = page.entries(methods, |method| &method.name)?;
     Ok(Json(
         json!({"resolver":resolver,"methods":methods,"next_cursor":cursor}),
     ))

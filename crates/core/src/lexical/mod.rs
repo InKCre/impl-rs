@@ -43,15 +43,12 @@ pub struct BlockFilters {
 #[serde(deny_unknown_fields)]
 pub struct LexicalRequest {
     pub query: String,
-    #[serde(default = "default_limit")]
-    #[schemars(range(min = 1, max = 100))]
+    #[serde(default = "crate::retrieval::default_page_size")]
+    #[schemars(range(min = 1, max = crate::retrieval::MAX_PAGE_SIZE))]
     pub limit: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     pub filters: Option<BlockFilters>,
-}
-fn default_limit() -> i64 {
-    20
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LexicalMatch {
