@@ -187,20 +187,99 @@ impl Loki {
             ));
         }
         let start = query.since.timestamp_nanos_opt().ok_or(Error::Invalid)?;
-        let end = query
-            .until
-            .timestamp_nanos_opt()
-            .and_then(|n| n.checked_sub(1))
-            .ok_or(Error::Invalid)?;
+        let (end, consumed) = match query.cursor {
+            None => (query.until.timestamp_nanos_opt().ok_or(Error::Invalid)?, 0),
+            Some(Position::Loki {
+                timestamp_ns,
+                consumed,
+            }) => {
+                let stamp = timestamp_ns.parse::<i64>().map_err(|_| Error::Invalid)?;
+                (
+                    stamp
+                        .checked_add(i64::from(consumed > 0))
+                        .ok_or(Error::Invalid)?,
+                    consumed,
+                )
+            }
+            _ => return Err(Error::Invalid),
+        };
+        // Loki's end is exclusive. Only reopen the boundary nanosecond
+        // when some of its records still belong to the next page.
+        let mut size = query.limit as usize;
+        let mut limit = size + 1;
+        let (mut rows, skipped) = loop {
+            let Some(mut batch) = self.read_range(&selector, start, end, limit).await? else {
+                if size == 1 {
+                    return Err(Error::Unavailable);
+                }
+                size /= 2;
+                limit = size + 1;
+                continue;
+            };
+            let skipped = batch
+                .iter()
+                .take(consumed)
+                .take_while(|(stamp, _)| *stamp == end - 1)
+                .count();
+            let complete = batch.len() < limit;
+            batch.drain(..skipped);
+            // The server can return ties in different stream orders. Order
+            // the full boundary group locally before choosing a continuation.
+            if complete || (batch.len() > size && batch[size - 1].0 != batch[batch.len() - 1].0) {
+                break (batch, skipped);
+            }
+            limit = limit.checked_mul(2).ok_or(Error::Unavailable)?;
+        };
+        let next_cursor = if rows.len() > size {
+            let boundary = rows[size - 1].0;
+            let consumed = if rows[size].0 == boundary {
+                let count = rows[..size]
+                    .iter()
+                    .rev()
+                    .take_while(|(stamp, _)| *stamp == boundary)
+                    .count();
+                if boundary == end - 1 {
+                    count + skipped
+                } else {
+                    count
+                }
+            } else {
+                0
+            };
+            Some(Position::Loki {
+                timestamp_ns: boundary.to_string(),
+                consumed,
+            })
+        } else {
+            None
+        };
+        rows.truncate(size);
+        Ok(Page {
+            records: rows.into_iter().map(|(_, r)| r).collect(),
+            truncated: next_cursor.is_some(),
+            next_cursor,
+            since: query.since,
+            until: query.until,
+            backend: "loki".into(),
+        })
+    }
+
+    async fn read_range(
+        &self,
+        selector: &str,
+        start: i64,
+        end: i64,
+        limit: usize,
+    ) -> Result<Option<Vec<(i64, Record)>>> {
         let response = self
             .client()?
             .get(format!("{}/loki/api/v1/query_range", self.url))
             .query(&[
-                ("query", selector),
+                ("query", selector.to_owned()),
                 ("start", start.to_string()),
                 ("end", end.to_string()),
                 ("direction", "backward".into()),
-                ("limit", (query.limit + 1).to_string()),
+                ("limit", limit.to_string()),
             ])
             .send()
             .await
@@ -208,7 +287,9 @@ impl Loki {
         if response.status().as_u16() != 200 {
             return Err(Error::Unavailable);
         }
-        let bytes = bounded_response(response, 8 * 1024 * 1024).await?;
+        let Some(bytes) = read_bounded(response, 8 * 1024 * 1024).await? else {
+            return Ok(None);
+        };
         let parsed: LokiResponse =
             serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
         if parsed.status != "success" || parsed.data.result_type != "streams" {
@@ -216,25 +297,21 @@ impl Loki {
         }
         let mut records = Vec::new();
         for stream in parsed.data.result {
-            for (_, line) in stream.values {
+            for (stamp, line) in stream.values {
+                let stamp = stamp.parse::<i64>().map_err(|_| Error::Unavailable)?;
+                if !(start..end).contains(&stamp) {
+                    return Err(Error::Unavailable);
+                }
                 let value: Value = serde_json::from_str(&line).map_err(|_| Error::Unavailable)?;
                 let record: Record =
                     serde_json::from_value(value.get("record").cloned().ok_or(Error::Unavailable)?)
                         .map_err(|_| Error::Unavailable)?;
                 record.validate().map_err(|_| Error::Unavailable)?;
-                records.push(record);
+                records.push((stamp, record));
             }
         }
-        records.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
-        let truncated = records.len() as i64 > query.limit;
-        records.truncate(query.limit as usize);
-        Ok(Page {
-            records,
-            truncated,
-            since: query.since,
-            until: query.until,
-            backend: "loki".into(),
-        })
+        records.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.id.cmp(&a.1.id)));
+        Ok(Some(records))
     }
 }
 #[derive(Deserialize)]
@@ -252,16 +329,19 @@ struct LokiData {
 struct LokiStream {
     values: Vec<(String, String)>,
 }
-pub(super) async fn bounded_response(
-    mut response: reqwest::Response,
-    limit: usize,
-) -> Result<Vec<u8>> {
+pub(super) async fn bounded_response(response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    read_bounded(response, limit)
+        .await?
+        .ok_or(Error::Unavailable)
+}
+
+async fn read_bounded(mut response: reqwest::Response, limit: usize) -> Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
         if chunk.len() > limit.saturating_sub(bytes.len()) {
-            return Err(Error::Unavailable);
+            return Ok(None);
         }
         bytes.extend(chunk);
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }

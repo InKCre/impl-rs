@@ -6,6 +6,8 @@ mod resolver_tool;
 mod tools;
 pub use tools::register_builtin_tools;
 
+const READ_BATCH_LIMIT: usize = 100;
+
 use crate::{
     Core, Error, Page, Result,
     ai::{self, Ai, FunctionTool, Message, ToolCall, ToolChoice, ToolResult},

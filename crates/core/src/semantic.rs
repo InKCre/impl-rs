@@ -40,36 +40,7 @@ impl Default for Options {
         }
     }
 }
-#[derive(schemars::JsonSchema, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Request {
-    pub query: String,
-    pub profile: Option<i64>,
-    #[serde(default)]
-    pub options: Options,
-}
-impl Request {
-    pub fn validate(&self) -> Result<()> {
-        if self.query.trim().is_empty()
-            || !(1..=100).contains(&self.options.limit)
-            || self
-                .options
-                .min_score
-                .is_some_and(|v| !v.is_finite() || !(-1.0..=1.0).contains(&v))
-            || self.options.entity_types.is_empty()
-            || self
-                .options
-                .entity_types
-                .iter()
-                .any(|t| t != "block" && t != "relation")
-        {
-            return Err(Error::InvalidInput(
-                "invalid semantic retrieval options".into(),
-            ));
-        }
-        Ok(())
-    }
-}
+pub use crate::retrieval::Request;
 #[derive(Deserialize, Serialize)]
 pub struct Match {
     #[serde(rename = "type")]
@@ -82,6 +53,7 @@ pub struct Retrieval {
     pub profile: i64,
     pub metric: String,
     pub matches: Vec<Match>,
+    pub next_cursor: Option<String>,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -193,76 +165,33 @@ impl Core {
             .await
             .map_err(ai_error)
     }
-    pub async fn semantic_retrieve(&self, request: Request) -> Result<Retrieval> {
-        request.validate()?;
-        let options = request.options;
+    pub(crate) async fn retrieval_vector(&self, request: &Request) -> Result<(Profile, String)> {
         let profile = self.selected_profile(request.profile).await?;
         let vectors = Ai::new(self.clone())
             .map_err(ai_error)?
             .embed(
                 profile.ai_model,
-                &[request.query],
+                std::slice::from_ref(&request.query),
                 profile.dimensions as usize,
             )
             .await
             .map_err(ai_error)?;
-        let query = vector(&vectors[0]);
-        let mut matches = Vec::new();
-        let resolver = options
-            .filters
-            .as_ref()
-            .and_then(|f| f.resolver.as_ref())
-            .map(|f| f.eq.as_str());
-        let storage = options
-            .filters
-            .as_ref()
-            .and_then(|f| f.storage.as_ref())
-            .map(|f| f.eq);
-        for kind in ["block", "relation"] {
-            if !options.entity_types.contains(kind)
-                || (kind == "relation" && (resolver.is_some() || storage.is_some()))
-            {
-                continue;
-            }
-            let sql = if kind == "block" {
-                "SELECT to_jsonb(b) AS entity,1-(e.embedding <=> $1::vector) AS score FROM inkcre.blocks b JOIN inkcre.block_embeddings e ON e.block=b.id WHERE e.profile=$2 AND e.updated_at >= $3 AND e.updated_at >= b.updated_at AND vector_dims(e.embedding)=$4 AND vector_norm(e.embedding)>0 AND ($5::text IS NULL OR b.resolver=$5) AND ($6::integer IS NULL OR b.storage=$6) AND ($7::float8 IS NULL OR 1-(e.embedding <=> $1::vector)>=$7) ORDER BY e.embedding <=> $1::vector,b.id LIMIT $8"
-            } else {
-                "SELECT to_jsonb(b) AS entity,1-(e.embedding <=> $1::vector) AS score FROM inkcre.relations b JOIN inkcre.relation_embeddings e ON e.relation=b.id JOIN inkcre.blocks f ON f.id=b.from_ JOIN inkcre.blocks t ON t.id=b.to_ WHERE e.profile=$2 AND e.updated_at >= $3 AND e.updated_at >= b.updated_at AND e.updated_at >= f.updated_at AND e.updated_at >= t.updated_at AND vector_dims(e.embedding)=$4 AND vector_norm(e.embedding)>0 AND $5::text IS NULL AND $6::integer IS NULL AND ($7::float8 IS NULL OR 1-(e.embedding <=> $1::vector)>=$7) ORDER BY e.embedding <=> $1::vector,b.id LIMIT $8"
-            };
-            for row in sqlx::query(sql)
-                .bind(&query)
-                .bind(profile.id)
-                .bind(profile.updated_at)
-                .bind(profile.dimensions)
-                .bind(resolver)
-                .bind(storage)
-                .bind(options.min_score)
-                .bind(options.limit)
-                .fetch_all(self.pool())
-                .await?
-            {
-                let score: f64 = row.try_get("score")?;
-                if !score.is_finite() {
-                    return Err(Error::InvalidInput("nonfinite cosine score".into()));
-                }
-                matches.push(Match {
-                    kind: kind.into(),
-                    entity: row.try_get("entity")?,
-                    score: score.clamp(-1.0, 1.0),
-                });
-            }
-        }
-        matches.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then(a.kind.cmp(&b.kind))
-                .then(a.entity["id"].as_i64().cmp(&b.entity["id"].as_i64()))
-        });
-        matches.truncate(options.limit as usize);
+        Ok((profile, vector(&vectors[0])))
+    }
+
+    pub async fn semantic_retrieve(&self, request: Request) -> Result<Retrieval> {
+        let page = self
+            .ranked_retrieve(request, crate::retrieval::Mode::Semantic)
+            .await?;
         Ok(Retrieval {
-            profile: profile.id,
+            profile: page.profile.ok_or(Error::Unavailable("semantic ranking"))?,
             metric: "cosine".into(),
-            matches,
+            next_cursor: page.cursor_after(page.hits.len()),
+            matches: page
+                .hits
+                .into_iter()
+                .filter_map(|hit| hit.semantic)
+                .collect(),
         })
     }
     pub async fn semantic_maintain(

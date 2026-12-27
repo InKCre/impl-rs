@@ -95,6 +95,25 @@ impl Record {
     }
 }
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "backend", deny_unknown_fields)]
+pub enum Position {
+    #[serde(rename = "postgresql")]
+    Postgresql { timestamp: DateTime<Utc>, id: i64 },
+    #[serde(rename = "loki")]
+    Loki {
+        timestamp_ns: String,
+        consumed: usize,
+    },
+}
+impl Position {
+    pub fn backend(&self) -> &'static str {
+        match self {
+            Self::Postgresql { .. } => "postgresql",
+            Self::Loki { .. } => "loki",
+        }
+    }
+}
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Query {
     pub since: DateTime<Utc>,
@@ -108,6 +127,7 @@ pub struct Query {
     pub peer_id: Option<Uuid>,
     pub operation: Option<String>,
     pub text: Option<String>,
+    pub cursor: Option<Position>,
 }
 impl Query {
     pub fn validate(&self) -> Result<()> {
@@ -127,6 +147,18 @@ impl Query {
         {
             return Err(Error::Invalid);
         }
+        if let Some(cursor) = &self.cursor {
+            let timestamp = match cursor {
+                Position::Postgresql { timestamp, id } if *id > 0 => *timestamp,
+                Position::Postgresql { .. } => return Err(Error::Invalid),
+                Position::Loki { timestamp_ns, .. } => DateTime::from_timestamp_nanos(
+                    timestamp_ns.parse().map_err(|_| Error::Invalid)?,
+                ),
+            };
+            if !(self.since..self.until).contains(&timestamp) {
+                return Err(Error::Invalid);
+            }
+        }
         Ok(())
     }
 }
@@ -134,6 +166,7 @@ impl Query {
 pub struct Page {
     pub records: Vec<Record>,
     pub truncated: bool,
+    pub next_cursor: Option<Position>,
     pub since: DateTime<Utc>,
     pub until: DateTime<Utc>,
     pub backend: String,

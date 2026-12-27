@@ -44,8 +44,10 @@ pub struct BlockFilters {
 pub struct LexicalRequest {
     pub query: String,
     #[serde(default = "default_limit")]
-    #[schemars(range(min = 1, max = 20))]
+    #[schemars(range(min = 1, max = 100))]
     pub limit: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
     pub filters: Option<BlockFilters>,
 }
 fn default_limit() -> i64 {
@@ -62,6 +64,7 @@ pub struct LexicalMatch {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LexicalResult {
     pub matches: Vec<LexicalMatch>,
+    pub next_cursor: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -122,83 +125,22 @@ struct Candidate {
     shallow: bool,
 }
 
-#[derive(FromRow)]
-struct Ranked {
-    id: i32,
-    storage: Option<i32>,
-    resolver: String,
-    content: String,
-    created_at: Option<DateTime<Utc>>,
-    updated_at: Option<DateTime<Utc>>,
-    label: String,
-    text: Option<String>,
-    evidence: String,
-    rank: f64,
-}
 impl LexicalRequest {
     pub fn validate(&self) -> Result<()> {
-        if self.query.trim().is_empty() || !(1..=20).contains(&self.limit) {
-            return Err(Error::InvalidInput(
-                "nonempty lexical query and limit 1..=20 required".into(),
-            ));
-        }
-        if self
-            .filters
-            .as_ref()
-            .and_then(|f| f.resolver.as_ref())
-            .is_some_and(|p| p.eq.trim().is_empty())
-        {
-            return Err(Error::InvalidInput("resolver.eq must be nonempty".into()));
-        }
-        Ok(())
+        crate::retrieval::validate_query(&self.query, self.limit, self.filters.as_ref())
     }
 }
 impl Core {
     pub async fn lexical_retrieve(&self, request: LexicalRequest) -> Result<LexicalResult> {
-        let query = request.query.trim();
-        request.validate()?;
-        let resolver = request
-            .filters
-            .as_ref()
-            .and_then(|f| f.resolver.as_ref())
-            .map(|p| p.eq.as_str());
-        let storage = request
-            .filters
-            .as_ref()
-            .and_then(|f| f.storage.as_ref())
-            .map(|p| p.eq);
-        let pattern = format!(
-            "%{}%",
-            query
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
-        let rows: Vec<Ranked> = sqlx::query_as(include_str!("search.sql"))
-            .bind(query)
-            .bind(pattern)
-            .bind(resolver)
-            .bind(storage)
-            .bind(request.limit)
-            .fetch_all(self.pool())
+        let page = self
+            .ranked_retrieve(request.into(), crate::retrieval::Mode::Lexical)
             .await?;
         Ok(LexicalResult {
-            matches: rows
+            next_cursor: page.cursor_after(page.hits.len()),
+            matches: page
+                .hits
                 .into_iter()
-                .map(|r| LexicalMatch {
-                    excerpt: excerpt(r.text.as_deref().unwrap_or(&r.label), query),
-                    label: r.label,
-                    evidence: r.evidence,
-                    rank: r.rank,
-                    block: Block {
-                        id: r.id,
-                        storage: r.storage,
-                        resolver: r.resolver,
-                        content: r.content,
-                        created_at: r.created_at,
-                        updated_at: r.updated_at,
-                    },
-                })
+                .filter_map(|hit| hit.lexical)
                 .collect(),
         })
     }
@@ -422,7 +364,7 @@ fn record(
         });
     }
 }
-fn excerpt(source: &str, query: &str) -> String {
+pub(crate) fn excerpt(source: &str, query: &str) -> String {
     let chars: Vec<char> = source.chars().collect();
     let folded: Vec<char> = source.case_fold().collect();
     let needle: Vec<char> = query.case_fold().collect();

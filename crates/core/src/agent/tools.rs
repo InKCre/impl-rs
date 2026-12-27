@@ -1,5 +1,9 @@
-use super::{Runtime, Tool, ToolFailure};
-use crate::{Core, ai::FunctionTool, retrieval::Mode};
+use super::{READ_BATCH_LIMIT, Runtime, Tool, ToolFailure};
+use crate::{
+    Core,
+    ai::FunctionTool,
+    retrieval::{MAX_PAGE_SIZE, Mode},
+};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,6 +47,7 @@ struct Retrieve {
     mode: Mode,
     #[serde(default = "twenty")]
     limit: i64,
+    cursor: Option<String>,
 }
 fn twenty() -> i64 {
     20
@@ -68,22 +73,61 @@ struct Selection {
 #[async_trait]
 impl Tool for ReadTool {
     fn definition(&self) -> FunctionTool {
-        let schema = if self.retrieve {
-            json!({"type":"object","additionalProperties":false,"required":["query"],"properties":{"query":{"type":"string"},"mode":{"enum":["lexical","semantic","hybrid"],"default":"hybrid"},"limit":{"type":"integer","minimum":1,"maximum":20,"default":20}}})
+        let (id, description, schema) = if self.retrieve {
+            (
+                "retrieve",
+                "Retrieve lexical, semantic, or separate hybrid results. Continue each branch with its next_cursor as cursor and the matching single mode.",
+                json!({
+                    "type":"object","additionalProperties":false,"required":["query"],
+                    "properties":{
+                        "query":{"type":"string"},
+                        "mode":{"enum":["lexical","semantic","hybrid"],"default":"hybrid"},
+                        "cursor":{"type":"string"},
+                        "limit":{"type":"integer","minimum":1,"maximum":MAX_PAGE_SIZE,"default":twenty()}
+                    }
+                }),
+            )
         } else {
-            json!({"type":"object","additionalProperties":false,"properties":{"entities":{"type":"array","maxItems":20,"default":[],"items":{"type":"object","additionalProperties":false,"required":["type","id"],"properties":{"type":{"enum":["block","relation"]},"id":{"type":"integer"}}}},"random_count":{"type":"integer","minimum":1,"maximum":20,"default":1}}})
+            (
+                "get_entities",
+                "Read persisted Blocks or Relations without resolving content. Null may indicate an incorrect entity type.",
+                json!({
+                    "type":"object","additionalProperties":false,
+                    "properties":{
+                        "entities":{
+                            "type":"array","maxItems":READ_BATCH_LIMIT,"default":[],
+                            "items":{"type":"object","additionalProperties":false,"required":["type","id"],
+                                "properties":{"type":{"enum":["block","relation"]},"id":{"type":"integer"}}
+                            }
+                        },
+                        "random_count":{"type":"integer","minimum":1,"maximum":READ_BATCH_LIMIT,"default":one()}
+                    }
+                }),
+            )
         };
-        FunctionTool{id:if self.retrieve{"retrieve"}else{"get_entities"}.into(),description:if self.retrieve{"Retrieve lexical, semantic, or separate hybrid results for one query."}else{"Read persisted Blocks or Relations without resolving content. Null may indicate an incorrect entity type."}.into(),input_schema:schema.as_object().unwrap().clone()}
+        FunctionTool {
+            id: id.into(),
+            description: description.into(),
+            input_schema: schema.as_object().unwrap().clone(),
+        }
     }
     async fn invoke(&self, input: Value) -> std::result::Result<Value, ToolFailure> {
         if self.retrieve {
             let input: Retrieve = serde_json::from_value(input).map_err(|_| invalid())?;
-            if input.query.trim().is_empty() || !(1..=20).contains(&input.limit) {
+            if input.query.trim().is_empty()
+                || !(1..=MAX_PAGE_SIZE).contains(&input.limit)
+                || (input.cursor.is_some() && matches!(input.mode, Mode::Hybrid))
+            {
                 return Err(invalid());
             }
             let branches = self
                 .core
-                .retrieve(&input.query, input.mode, input.limit)
+                .retrieve_page(
+                    &input.query,
+                    input.mode,
+                    input.limit,
+                    input.cursor.as_deref(),
+                )
                 .await;
             let mut result = serde_json::Map::new();
             if let Some(branch) = branches.lexical {
@@ -95,7 +139,19 @@ impl Tool for ReadTool {
                         "inkcre.retrieval.candidate_count": result.matches.len(),
                     }).as_object().expect("metadata object").clone());
                 }
-                result.insert("lexical".into(),match branch{Err(error)=>json!({"error":"LexicalRetrievalError","message":error.to_string()}),Ok(branch)=>json!({"matches":branch.matches.into_iter().map(|m|json!({"entity":{"entity_type":"block","entity_id":m.block.id},"label":m.label,"excerpt":m.excerpt,"evidence":m.evidence,"rank":m.rank})).collect::<Vec<_>>()})});
+                let page = match branch {
+                    Err(error) => {
+                        json!({"error":"LexicalRetrievalError","message":error.to_string()})
+                    }
+                    Ok(branch) => json!({
+                        "next_cursor":branch.next_cursor,
+                        "matches":branch.matches.into_iter().map(|m|json!({
+                            "entity":{"entity_type":"block","entity_id":m.block.id},
+                            "label":m.label,"excerpt":m.excerpt,"evidence":m.evidence,"rank":m.rank
+                        })).collect::<Vec<_>>()
+                    }),
+                };
+                result.insert("lexical".into(), page);
             }
             if let Some(branch) = branches.semantic {
                 if let Ok(result) = &branch {
@@ -106,13 +162,24 @@ impl Tool for ReadTool {
                         "inkcre.retrieval.candidate_count": result.matches.len(),
                     }).as_object().expect("metadata object").clone());
                 }
-                result.insert("semantic".into(),match branch{Err(error)=>json!({"error":"SemanticRetrievalError","message":error.to_string()}),Ok(branch)=>json!({"profile":branch.profile,"metric":branch.metric,"matches":branch.matches.into_iter().map(|m|json!({"entity":{"entity_type":m.kind,"entity_id":m.entity["id"]},"score":m.score})).collect::<Vec<_>>()})});
+                let page = match branch {
+                    Err(error) => {
+                        json!({"error":"SemanticRetrievalError","message":error.to_string()})
+                    }
+                    Ok(branch) => json!({
+                        "profile":branch.profile,"metric":branch.metric,"next_cursor":branch.next_cursor,
+                        "matches":branch.matches.into_iter().map(|m|json!({
+                            "entity":{"entity_type":m.kind,"entity_id":m.entity["id"]},"score":m.score
+                        })).collect::<Vec<_>>()
+                    }),
+                };
+                result.insert("semantic".into(), page);
             }
             return Ok(Value::Object(result));
         }
         let input: Selection = serde_json::from_value(input).map_err(|_| invalid())?;
-        if input.entities.len() > 20
-            || !(1..=20).contains(&input.random_count)
+        if input.entities.len() > READ_BATCH_LIMIT
+            || !(1..=READ_BATCH_LIMIT as i64).contains(&input.random_count)
             || (!input.entities.is_empty() && input.random_count != 1)
         {
             return Err(invalid());

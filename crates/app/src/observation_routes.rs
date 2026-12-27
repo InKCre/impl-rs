@@ -53,6 +53,11 @@ async fn observe(
         if body
             .expected_backend
             .is_some_and(|backend| backend != status.backend)
+            || body
+                .query
+                .as_ref()
+                .and_then(|q| q.cursor.as_ref())
+                .is_some_and(|c| c.backend() != status.backend)
         {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,

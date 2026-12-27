@@ -13,7 +13,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD},
 };
 use delivery::{ToolOutput, pointer_keys, project_links, python_json};
-use inkcre_core::{Core, knowledge::ReadValue};
+use inkcre_core::{Core, knowledge::ReadValue, retrieval::MAX_PAGE_SIZE};
 
 use crate::routes::AppState;
 use serde_json::{Value, json};
@@ -116,17 +116,58 @@ async fn endpoint(
     })
     .into_response()
 }
+fn description(name: &str) -> String {
+    match name {
+        "query" => "Search with modes or browse by filters. Follow next_cursor as cursor with the same inputs. Results are globally ranked before paging. Check mode_errors.".into(),
+        "expand_entities" => "Read one-hop neighbors. Continue each Block with cursors[entity] set to its next_cursor. Keep direction and contents unchanged.".into(),
+        _ => name.replace('_', " "),
+    }
+}
 fn tools() -> Vec<Value> {
+    let limit = json!({"type":"integer","minimum":1,"maximum":MAX_PAGE_SIZE});
+    let cursor = json!({"type":["string","null"]});
+    let strings = json!({"type":"array","items":{"type":"string"}});
+    let blocks = json!({"type":"array","items":{"type":"integer"}});
+    let direction = json!({"enum":["in","out","both"]});
     [
-        ("meta_discover",json!({"collection":{"enum":["resolvers","source_types","storage_types","storages"]},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":["string","null"]}}),vec!["collection"]),
-        ("query",json!({"query":{"type":["string","null"]},"modes":{"type":["array","null"],"items":{"enum":["lexical","semantic"]}},"filters":{"type":["object","null"]},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":["string","null"]}}),vec![]),
-        ("open_entities",json!({"entities":{"type":"array","items":{"type":"string"}}}),vec!["entities"]),
-        ("read_blocks",json!({"blocks":{"type":"array","items":{"type":"integer"}},"content":{"enum":["raw","hydrated","solved"]}}),vec!["blocks"]),
-        ("expand_entities",json!({"entities":{"type":"array","items":{"type":"string"}},"context_limit":{"type":"integer","minimum":1,"maximum":100},"direction":{"enum":["in","out","both"]}}),vec!["entities"]),
-        ("find_path",json!({"from_block":{"type":"integer"},"to_block":{"type":"integer"},"max_hops":{"type":"integer","minimum":0,"maximum":8},"direction":{"enum":["in","out","both"]}}),vec!["from_block","to_block"]),
-        ("resolver_methods",json!({"blocks":{"type":"array","items":{"type":"integer"}},"resolvers":{"type":"array","items":{"type":"string"}}}),vec![]),
-        ("invoke_resolver_methods",json!({"calls":{"type":"array","items":{"type":"object","properties":{"block":{"type":"integer"},"method":{"type":"string"},"arguments":{"type":"object"}},"required":["block","method"],"additionalProperties":false}}}),vec!["calls"]),
-    ].into_iter().map(|(name,properties,required)|json!({"name":name,"description":name.replace('_'," "),"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":!matches!(name,"read_blocks"|"invoke_resolver_methods"),"destructiveHint":false,"openWorldHint":false}})).collect()
+        ("meta_discover",json!({
+            "collection":{"enum":["resolvers","source_types","storage_types","storages"]},
+            "limit":limit,"cursor":cursor
+        }),vec!["collection"]),
+        ("query",json!({
+            "query":{"type":["string","null"]},
+            "modes":{"type":["array","null"],"items":{"enum":["lexical","semantic"]}},
+            "filters":{"type":["object","null"]},"limit":limit,"cursor":cursor
+        }),vec![]),
+        ("open_entities",json!({"entities":strings}),vec!["entities"]),
+        ("read_blocks",json!({
+            "blocks":blocks,"content":{"enum":["raw","hydrated","solved"]}
+        }),vec!["blocks"]),
+        ("expand_entities",json!({
+            "entities":strings,"direction":direction,"contents":strings,"context_limit":limit,
+            "cursors":{"type":"object","additionalProperties":{"type":"string","maxLength":2048}}
+        }),vec!["entities"]),
+        ("find_path",json!({
+            "from_block":{"type":"integer"},"to_block":{"type":"integer"},
+            "max_hops":{"type":"integer","minimum":0,"maximum":8},
+            "max_explored_blocks":{"type":"integer","minimum":1,"maximum":10000},
+            "direction":direction,"contents":strings
+        }),vec!["from_block","to_block"]),
+        ("resolver_methods",json!({"blocks":blocks,"resolvers":strings}),vec![]),
+        ("invoke_resolver_methods",json!({
+            "calls":{"type":"array","items":{
+                "type":"object","required":["block","method"],"additionalProperties":false,
+                "properties":{"block":{"type":"integer"},"method":{"type":"string"},"arguments":{"type":"object"}}
+            }}
+        }),vec!["calls"]),
+    ].into_iter().map(|(name,properties,required)|json!({
+        "name":name, "description":description(name),
+        "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
+        "annotations":{
+            "readOnlyHint":!matches!(name,"read_blocks"|"invoke_resolver_methods"),
+            "destructiveHint":false,"openWorldHint":false
+        }
+    })).collect()
 }
 fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|_| "Invalid arguments".into())
@@ -175,12 +216,12 @@ fn after(args: &Value, scope: &Value) -> Result<Option<Value>> {
     }
     Ok(Some(v["key"].clone()))
 }
-fn limit(args: &Value, max: usize) -> Result<usize> {
+fn limit(args: &Value) -> Result<usize> {
     let n = args
         .get("limit")
         .map_or(Some(20), Value::as_u64)
         .ok_or("Invalid limit")? as usize;
-    if n == 0 || n > max {
+    if n == 0 || n > MAX_PAGE_SIZE as usize {
         return Err("Invalid limit".into());
     }
     Ok(n)
@@ -203,7 +244,7 @@ async fn discover(core: &Core, args: Value) -> Result<Value> {
     let collection = args["collection"].as_str().ok_or("Invalid collection")?;
     let scope = json!({"tool":"meta_discover","collection":collection});
     let after = after(&args, &scope)?;
-    let count = limit(&args, 100)?;
+    let count = limit(&args)?;
     let rows=match collection {
         "resolvers"=>core.knowledge().registry().resolvers().map_err(|_|"Registry unavailable")?.into_iter().filter(|r|after.as_ref().is_none_or(|a|a.as_str().is_some_and(|a|r.id.as_str()>a))).take(count+1).map(|r|json!({"id":r.id,"description":r.description.chars().take(512).collect::<String>(),"registered_locally":true})).collect(),
         "storages"=>{let key=after.map(|a|a.as_i64().ok_or("Invalid cursor")).transpose()?;let rows:Vec<(i32,String,Option<String>)>=sqlx_query_storages(core,key,count).await?;rows.into_iter().map(|(id,kind,name)|json!({"id":id,"type":kind,"nickname":name})).collect()},
@@ -237,101 +278,100 @@ async fn metadata_types(
         .map_err(|_| "Metadata unavailable")?;
     Ok(rows.into_iter().map(|(id,desc)|json!({"id":id,"description":desc.map(|s|s.chars().take(512).collect::<String>()),"registered_locally": kind == "storage_types" && core.knowledge().registry().storage(&id).is_ok()})).collect())
 }
+async fn text_page(core: &Core, args: &Value, text: &str, count: usize) -> Result<Value> {
+    use inkcre_core::retrieval::Mode;
+    let modes = args["modes"]
+        .as_array()
+        .ok_or("Text query requires modes")?;
+    let mode = match (
+        modes.iter().any(|v| v == "lexical"),
+        modes.iter().any(|v| v == "semantic"),
+    ) {
+        (true, true) => Mode::Hybrid,
+        (true, false) => Mode::Lexical,
+        (false, true) => Mode::Semantic,
+        _ => return Err("Text query requires modes".into()),
+    };
+    let request = inkcre_core::retrieval::Request {
+        query: text.to_owned(),
+        profile: None,
+        cursor: args["cursor"].as_str().map(str::to_owned),
+        options: inkcre_core::semantic::Options {
+            limit: count as i64,
+            filters: parse(args["filters"].clone())?,
+            ..Default::default()
+        },
+    };
+    let mut errors = Vec::new();
+    let mut unavailable =
+        |name| errors.push(json!({"mode":name,"message":"Retrieval unavailable"}));
+    let page = match core.ranked_retrieve(request, mode).await {
+        Ok(page) => page,
+        Err(inkcre_core::Error::InvalidInput(_)) => return Err("Invalid text query".into()),
+        Err(_) => {
+            if !matches!(mode, Mode::Semantic) {
+                unavailable("lexical");
+            }
+            if !matches!(mode, Mode::Lexical) {
+                unavailable("semantic");
+            }
+            return Ok(json!({"results":[],"mode_errors":errors,"next_cursor":null}));
+        }
+    };
+    if page.profile.is_none() && matches!(mode, Mode::Hybrid) {
+        unavailable("semantic");
+    }
+    let mut results = Vec::with_capacity(page.hits.len());
+    let mut remaining = delivery::INLINE_BUDGET;
+    for hit in &page.hits {
+        let mut evidence = Vec::new();
+        let mut label = hit.indexed_label.clone();
+        let mut reference = None;
+        if let Some(m) = &hit.lexical {
+            reference = Some(format!("block:{}", m.block.id));
+            label = Some(m.label.clone());
+            evidence.push(
+                json!({"mode":"lexical","rank":m.rank,"kind":m.evidence,"excerpt":m.excerpt}),
+            );
+        }
+        if let Some(m) = &hit.semantic {
+            let id = number(&m.entity, "id")?;
+            reference = Some(format!("{}:{}", m.kind, id));
+            if label.is_none() {
+                label = if m.kind == "block" {
+                    core.knowledge().label(id, false).await.ok()
+                } else {
+                    Some(format!(
+                        "block:{} → {} → block:{}",
+                        m.entity["from_"],
+                        m.entity["content"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(160)
+                            .collect::<String>(),
+                        m.entity["to_"]
+                    ))
+                };
+            }
+            evidence.push(json!({"mode":"semantic","score":m.score}));
+        }
+        let item = json!({"entity":reference,"label":label,"evidence":evidence});
+        let size = python_json(&item).len() + 2;
+        if size > remaining && !results.is_empty() {
+            break;
+        }
+        remaining = remaining.saturating_sub(size);
+        results.push(item);
+    }
+    let cursor = page.cursor_after(results.len());
+    Ok(json!({"results":results,"mode_errors":errors,"next_cursor":cursor}))
+}
+
 async fn query(core: &Core, args: Value) -> Result<Value> {
-    let count = limit(&args, 100)?;
+    let count = limit(&args)?;
     if let Some(text) = args["query"].as_str().filter(|q| !q.trim().is_empty()) {
-        if count > 20 || !args["cursor"].is_null() {
-            return Err("Text query does not accept cursor".into());
-        }
-        let modes = args["modes"]
-            .as_array()
-            .filter(|m| {
-                !m.is_empty()
-                    && m.iter()
-                        .all(|v| matches!(v.as_str(), Some("lexical" | "semantic")))
-            })
-            .ok_or("Text query requires modes")?;
-        let filters = args.get("filters").cloned();
-        let mut results: Vec<Value> = Vec::new();
-        let mut seen_modes = std::collections::HashSet::new();
-        let mut errors = Vec::new();
-        for mode in modes {
-            if !seen_modes.insert(mode.as_str()) {
-                continue;
-            }
-            let result = if mode == "lexical" {
-                core.lexical_retrieve(parse(
-                    json!({"query":text,"limit":count,"filters":filters}),
-                )?)
-                .await
-                .map(|v| json!(v))
-            } else {
-                core.semantic_retrieve(parse(
-                    json!({"query":text,"options":{"limit":count,"filters":filters}}),
-                )?)
-                .await
-                .map(|v| json!(v))
-            };
-            match result {
-                Ok(value) => {
-                    for row in value["matches"].as_array().into_iter().flatten() {
-                        let reference = if mode == "lexical" {
-                            format!("block:{}", row["block"]["id"])
-                        } else {
-                            format!(
-                                "{}:{}",
-                                row["type"].as_str().unwrap_or("block"),
-                                row["entity"]["id"]
-                            )
-                        };
-                        let index = if let Some(index) =
-                            results.iter().position(|item| item["entity"] == reference)
-                        {
-                            index
-                        } else {
-                            results.push(json!({"entity":reference,"label":null,"evidence":[]}));
-                            results.len() - 1
-                        };
-                        let item = &mut results[index];
-                        let evidence = if mode == "lexical" {
-                            item["label"] = row["label"].clone();
-                            json!({"mode":mode,"rank":row["rank"],"kind":row["evidence"],"excerpt":row["excerpt"]})
-                        } else {
-                            if item["label"].is_null() {
-                                if row["type"] == "block" {
-                                    if let Some(id) = row["entity"]["id"]
-                                        .as_i64()
-                                        .and_then(|id| i32::try_from(id).ok())
-                                        && let Ok(label) = core.knowledge().label(id, false).await
-                                    {
-                                        item["label"] = json!(label);
-                                    }
-                                } else {
-                                    item["label"] = json!(format!(
-                                        "block:{} → {} → block:{}",
-                                        row["entity"]["from_"],
-                                        row["entity"]["content"]
-                                            .as_str()
-                                            .unwrap_or_default()
-                                            .chars()
-                                            .take(160)
-                                            .collect::<String>(),
-                                        row["entity"]["to_"]
-                                    ));
-                                }
-                            }
-                            json!({"mode":mode,"score":row["score"]})
-                        };
-                        item["evidence"]
-                            .as_array_mut()
-                            .ok_or("Invalid evidence")?
-                            .push(evidence);
-                    }
-                }
-                Err(_) => errors.push(json!({"mode":mode,"message":"Retrieval unavailable"})),
-            }
-        }
-        return Ok(json!({"results":results,"mode_errors":errors}));
+        return text_page(core, &args, text, count).await;
     }
     if !args["modes"].is_null() {
         return Err("Condition query does not accept modes".into());

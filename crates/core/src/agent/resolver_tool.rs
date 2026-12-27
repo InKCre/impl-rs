@@ -36,7 +36,31 @@ fn invalid() -> ToolFailure {
 #[async_trait]
 impl Tool for ResolverTool {
     fn definition(&self) -> FunctionTool {
-        FunctionTool{id:"resolver".into(),description:"Describe or invoke public typed read methods on exact Block Resolvers.".into(),input_schema:json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"enum":["describe","invoke"]},"resolver_types":{"type":"array","items":{"type":"string"},"default":[]},"block_ids":{"type":"array","items":{"type":"integer"},"default":[]},"calls":{"type":"array","maxItems":20,"default":[],"items":{"type":"object","additionalProperties":false,"required":["block_id","method"],"properties":{"block_id":{"type":"integer"},"method":{"type":"string"},"arguments":{"type":"object","default":{}}}}}}}).as_object().unwrap().clone()}
+        let schema = json!({
+            "type":"object","additionalProperties":false,"required":["action"],
+            "properties":{
+                "action":{"enum":["describe","invoke"]},
+                "resolver_types":{"type":"array","items":{"type":"string"},"default":[]},
+                "block_ids":{"type":"array","items":{"type":"integer"},"default":[]},
+                "calls":{
+                    "type":"array","maxItems":super::READ_BATCH_LIMIT,"default":[],
+                    "items":{
+                        "type":"object","additionalProperties":false,
+                        "required":["block_id","method"],
+                        "properties":{
+                            "block_id":{"type":"integer"},"method":{"type":"string"},
+                            "arguments":{"type":"object","default":{}}
+                        }
+                    }
+                }
+            }
+        });
+        FunctionTool {
+            id: "resolver".into(),
+            description: "Describe or invoke public typed read methods on exact Block Resolvers."
+                .into(),
+            input_schema: schema.as_object().unwrap().clone(),
+        }
     }
     async fn invoke(&self, input: Value) -> std::result::Result<Value, ToolFailure> {
         let input: Input = serde_json::from_value(input).map_err(|_| invalid())?;
@@ -83,7 +107,7 @@ impl Tool for ResolverTool {
             || !input.resolver_types.is_empty()
             || !input.block_ids.is_empty()
             || input.calls.is_empty()
-            || input.calls.len() > 20
+            || input.calls.len() > super::READ_BATCH_LIMIT
         {
             return Err(invalid());
         }

@@ -214,6 +214,13 @@ impl Runtime {
     }
     pub async fn query(&self, query: Query) -> Result<Page> {
         query.validate()?;
+        if query
+            .cursor
+            .as_ref()
+            .is_some_and(|c| c.backend() != self.selected)
+        {
+            return Err(Error::Invalid);
+        }
         if self.backend.is_none() || self.closed.load(Ordering::Acquire) {
             return Err(Error::Unavailable);
         }
