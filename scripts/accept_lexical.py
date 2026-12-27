@@ -10,6 +10,21 @@ import uuid
 from acceptance import Journey, ROOT
 
 
+def check_search_pages(journey, request, expected):
+    route = '/api/v1/retrieval/lexical'
+    full = journey.request('POST', route, {**request, 'limit': 100})
+    first = journey.request('POST', route, {**request, 'limit': 1})
+    cursor = first.get('next_cursor')
+    if not cursor or len(first['matches']) != 1:
+        raise RuntimeError('词法首页缺失或未提供后续位置')
+    second = journey.request('POST', route, {**request, 'limit': 21, 'cursor': cursor})
+    merged = first['matches'] + second['matches']
+    if (merged != full['matches'] or {m['block']['id'] for m in merged} != expected
+            or full.get('next_cursor') or second.get('next_cursor')):
+        raise RuntimeError('词法续查与同一条件的整页读取不一致')
+    journey.request('POST', route, {**request, 'cursor': cursor, 'query': 'other'}, expected=422)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config-json', type=Path)
@@ -69,7 +84,8 @@ def main():
                 raise RuntimeError('rebuild did not respect the original cutoff')
             if not any(m['block']['id'] == block['id'] for m in matches(request)):
                 raise RuntimeError('rebuild did not recover projection')
-            print(json.dumps({'ok': True, 'observations': ['HTTP参数准入', '缺省维护、重建续页与原截止时间', '字面LIKE与过滤', '过期projection排除及恢复']}, ensure_ascii=False))
+            check_search_pages(journey, request, {block['id'], later['id']})
+            print(json.dumps({'ok': True, 'observations': ['HTTP参数准入', '缺省维护、重建续页与原截止时间', '字面LIKE与过滤', '过期projection排除及恢复', '词法跨页顺序和游标作用域']}, ensure_ascii=False))
         finally:
             try:
                 for id_ in journey.jobs:

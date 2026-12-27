@@ -60,8 +60,11 @@ enum Command {
         query: String,
         #[arg(long, required=true, value_parser=["lexical","semantic"])]
         mode: Vec<String>,
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=100))]
         limit: Option<u32>,
+        /// 上一页的 next_cursor，使用同一模式和条件续查。
+        #[arg(long)]
+        cursor: Option<String>,
         #[arg(long)]
         min_score: Option<f64>,
         #[arg(long, value_parser=["block","relation"])]
@@ -451,11 +454,15 @@ async fn run(cli: Cli) -> Result<Value, Failure> {
             query,
             mode,
             limit,
+            cursor,
             profile,
             min_score,
             entity_type,
             peer,
         } => {
+            if cursor.is_some() && mode.iter().any(|m| m != &mode[0]) {
+                return Err(Failure::usage("使用 --cursor 时只指定对应的一个 --mode"));
+            }
             if !mode.iter().any(|mode| mode == "semantic")
                 && (profile.is_some() || min_score.is_some() || !entity_type.is_empty())
             {
@@ -470,6 +477,9 @@ async fn run(cli: Cli) -> Result<Value, Failure> {
                     continue;
                 }
                 let mut body = json!({"query":query});
+                if let Some(token) = &cursor {
+                    body["cursor"] = json!(token);
+                }
                 if mode == "semantic" {
                     let mut options = json!({});
                     if let Some(limit) = limit {

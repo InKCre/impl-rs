@@ -37,10 +37,46 @@ pub(super) async fn query(core: &Core, query: Query) -> Result<Page> {
                 .replace('_', "\\_")
         )
     });
-    let mut rows:Vec<Row>=sqlx::query_as("SELECT id,timestamp,severity_number,severity_text,body,trace_id,span_id,attributes FROM inkcre.logs WHERE timestamp >= $1 AND timestamp < $2 AND ($3::text IS NULL OR COALESCE(attributes->>'inkcre.record.kind','log')=$3) AND ($4::smallint IS NULL OR severity_number >= $4) AND ($5::text IS NULL OR attributes->>'inkcre.job.id'=$5 OR attributes->>'job_id'=$5 OR trace_id='job.'||$5) AND ($6::text IS NULL OR trace_id=$6) AND ($7::text IS NULL OR attributes->>'inkcre.peer.id'=$7) AND ($8::text IS NULL OR attributes->>'inkcre.operation'=$8) AND ($9::text IS NULL OR body ILIKE $9 ESCAPE '\\') ORDER BY timestamp DESC,id DESC LIMIT $10")
-  .bind(query.since).bind(query.until).bind(query.kind).bind(query.severity_min.map(|n|n as i16)).bind(query.job_id.map(|n|n.to_string())).bind(query.trace_id).bind(query.peer_id.map(|id|id.to_string())).bind(query.operation).bind(escaped).bind(query.limit+1).fetch_all(core.pool()).await.map_err(|_|Error::Unavailable)?;
+    let (before, key) = match query.cursor {
+        None => (None, None),
+        Some(Position::Postgresql { timestamp, id }) => (Some(timestamp), Some(id)),
+        _ => return Err(Error::Invalid),
+    };
+    let mut rows: Vec<Row> = sqlx::query_as(r#"
+        SELECT id,timestamp,severity_number,severity_text,body,trace_id,span_id,attributes
+          FROM inkcre.logs WHERE timestamp >= $1 AND timestamp < $2
+           AND ($3::text IS NULL OR COALESCE(attributes->>'inkcre.record.kind','log')=$3)
+           AND ($4::smallint IS NULL OR severity_number >= $4)
+           AND ($5::text IS NULL OR attributes->>'inkcre.job.id'=$5 OR attributes->>'job_id'=$5 OR trace_id='job.'||$5)
+           AND ($6::text IS NULL OR trace_id=$6)
+           AND ($7::text IS NULL OR attributes->>'inkcre.peer.id'=$7)
+           AND ($8::text IS NULL OR attributes->>'inkcre.operation'=$8)
+           AND ($9::text IS NULL OR body ILIKE $9 ESCAPE '\')
+           AND ($10::timestamptz IS NULL OR (timestamp,id) < ($10,$11))
+         ORDER BY timestamp DESC,id DESC LIMIT $12"#)
+        .bind(query.since)
+        .bind(query.until)
+        .bind(query.kind)
+        .bind(query.severity_min.map(|n|n as i16))
+        .bind(query.job_id.map(|n|n.to_string()))
+        .bind(query.trace_id)
+        .bind(query.peer_id.map(|id|id.to_string()))
+        .bind(query.operation)
+        .bind(escaped)
+        .bind(before)
+        .bind(key)
+        .bind(query.limit+1)
+        .fetch_all(core.pool())
+        .await.map_err(|_|Error::Unavailable)?;
     let truncated = rows.len() as i64 > query.limit;
     rows.truncate(query.limit as usize);
+    let next_cursor = rows
+        .last()
+        .filter(|_| truncated)
+        .map(|row| Position::Postgresql {
+            timestamp: row.timestamp,
+            id: row.id,
+        });
     let records = rows
         .into_iter()
         .map(|row| {
@@ -74,6 +110,7 @@ pub(super) async fn query(core: &Core, query: Query) -> Result<Page> {
     Ok(Page {
         records,
         truncated,
+        next_cursor,
         since: query.since,
         until: query.until,
         backend: "postgresql".into(),

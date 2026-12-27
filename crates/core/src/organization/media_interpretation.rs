@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+const MEDIA_BATCH: i64 = 20;
+
 pub const CONFIG_KEY: &str = "core.organization.media_interpretation";
 pub const CONFIG_SCHEMA: &str = "core.organization.media_interpretation.config.v1";
 #[derive(Clone, Deserialize, Serialize)]
@@ -35,6 +37,8 @@ pub struct Report {
     pub failed: usize,
     pub no_output: usize,
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after_block: Option<i32>,
 }
 #[derive(Serialize)]
 pub struct Diagnostic {
@@ -50,14 +54,12 @@ impl Report {
             "failed" => self.failed += 1,
             _ => self.no_output += 1,
         }
-        if self.diagnostics.len() < 20 {
-            self.diagnostics.push(Diagnostic {
-                block,
-                modality: modality.into(),
-                outcome,
-                reason,
-            });
-        }
+        self.diagnostics.push(Diagnostic {
+            block,
+            modality: modality.into(),
+            outcome,
+            reason,
+        });
     }
 }
 pub fn register_configs(
@@ -97,6 +99,14 @@ fn modality(resolver: &str) -> Option<&'static str> {
 pub fn job_handler(runtime: Runtime) -> Arc<dyn JobHandler> {
     Arc::new(MediaJob { runtime })
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Parameters {
+    after_block: Option<i32>,
+    #[serde(default)]
+    retry_deferred: bool,
+}
+
 struct MediaJob {
     runtime: Runtime,
 }
@@ -107,7 +117,10 @@ impl JobHandler for MediaJob {
             id: "core.organization.media_interpretation.v1".into(),
             description:
                 "Interpret missing image, audio, and video Blocks through configured Agents.".into(),
-            parameters_schema: json!({"title":"MediaInterpretationJobParameters","type":"object","additionalProperties":false,"properties":{}}),
+            parameters_schema: serde_json::from_str(include_str!(
+                "media-interpretation.schema.json"
+            ))
+            .expect("bundled media interpretation schema must be valid JSON"),
             default_timeout_seconds: 1800,
         }
     }
@@ -132,20 +145,67 @@ impl JobHandler for MediaJob {
     }
     async fn handle(&self, context: JobContext, job: crate::Job) -> Result<()> {
         crate::models::validate_json(&self.job_type().parameters_schema, &job.parameters)?;
+        let parameters: Parameters = serde_json::from_value(job.parameters)
+            .map_err(|_| Error::InvalidInput("invalid media interpretation parameters".into()))?;
         let report = context
             .core()
-            .organization_interpret_missing_media(&self.runtime)
+            .organization_interpret_missing_media_page(
+                &self.runtime,
+                parameters.after_block,
+                parameters.retry_deferred,
+            )
             .await?;
         context.set_state(json!(report)).await
     }
 }
 impl Core {
     pub async fn organization_interpret_missing_media(&self, runtime: &Runtime) -> Result<Report> {
+        self.organization_interpret_missing_media_page(runtime, None, false)
+            .await
+    }
+
+    /// Each explicit call spends at most one batch of Agent work. Continue by
+    /// ID even if earlier candidates have no executable Agent on this Peer.
+    pub async fn organization_interpret_missing_media_page(
+        &self,
+        runtime: &Runtime,
+        after_block: Option<i32>,
+        retry_deferred: bool,
+    ) -> Result<Report> {
+        if after_block.is_some_and(|id| id < 0) {
+            return Err(Error::InvalidInput(
+                "invalid media interpretation position".into(),
+            ));
+        }
         let Some(config) = configuration(self).await? else {
             return Ok(Report::default());
         };
-        let candidates:Vec<Block>=sqlx::query_as("SELECT b.id,b.storage,b.resolver,b.content,b.created_at,b.updated_at FROM inkcre.blocks b WHERE b.resolver=ANY($1) AND NOT EXISTS(SELECT 1 FROM inkcre.relations r WHERE r.from_=b.id AND r.content='interpretation') ORDER BY b.id LIMIT 20").bind(["core.image.v1","core.audio.v1","core.video.v1"]).fetch_all(self.pool()).await?;
+        let mut candidates: Vec<Block> = sqlx::query_as(
+            r#"SELECT b.id,b.storage,b.resolver,b.content,b.created_at,b.updated_at
+                 FROM inkcre.blocks b
+                WHERE b.resolver=ANY($1)
+                  AND ($2::integer IS NULL OR b.id > $2)
+                  AND NOT EXISTS(SELECT 1 FROM inkcre.relations r
+                                 WHERE r.from_ = b.id AND r.content = 'interpretation')
+                  AND ($3 OR NOT EXISTS(
+                      SELECT 1 FROM inkcre.relations r
+                      JOIN inkcre.blocks d ON d.id = r.to_
+                      WHERE r.from_ = b.id AND d.resolver = 'core.organization.behavior.media-interpretation.v1'
+                        AND starts_with(r.content, 'media_interpretation:deferred:v1:')
+                  ))
+                ORDER BY b.id LIMIT $4"#,
+        )
+        .bind(["core.image.v1", "core.audio.v1", "core.video.v1"])
+        .bind(after_block)
+        .bind(retry_deferred)
+        .bind(MEDIA_BATCH + 1)
+        .fetch_all(self.pool())
+        .await?;
         let mut report = Report::default();
+        if candidates.len() > MEDIA_BATCH as usize {
+            candidates.pop();
+            report.next_after_block = candidates.last().map(|block| block.id);
+        }
         for block in candidates {
             report.selected += 1;
             let modality = modality(&block.resolver).expect("selected media Resolver");

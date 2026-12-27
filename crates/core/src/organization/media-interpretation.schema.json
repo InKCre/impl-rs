@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "after_block": {
+      "anyOf": [
+        {
+          "maximum": 2147483647,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Scan missing media by Block ID, starting strictly after this ID.",
+      "title": "After Block"
+    },
+    "retry_deferred": {
+      "default": false,
+      "description": "Include media previously deferred after abstention, unavailable input, or permanent media errors.",
+      "title": "Retry Deferred",
+      "type": "boolean"
+    }
+  },
+  "title": "MediaInterpretationJobParameters",
+  "type": "object"
+}

@@ -6,6 +6,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use inkcre_core::{
     Block, Core, Direction, HydratedContent, PathOptions, PathOutcome, Relation,
     knowledge::{self, ReadOptions, ReadValue},
+    retrieval::CursorScope,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -80,13 +81,49 @@ pub(super) async fn read_value(
     }
 }
 
+async fn block_page(
+    core: &Core,
+    id: i32,
+    direction: Direction,
+    contents: &[String],
+    limit: i64,
+    token: Option<&str>,
+) -> inkcre_core::Result<Option<Value>> {
+    let scope = CursorScope::new(json!(["neighbors.v1", id, direction, contents]));
+    let cursor = scope
+        .decode(token)?
+        .map(i32::try_from)
+        .transpose()
+        .map_err(|_| inkcre_core::Error::InvalidInput("invalid neighborhood cursor".into()))?;
+    Ok(core
+        .block_neighborhood(id, direction, contents, limit, cursor)
+        .await?
+        .map(|n| {
+            json!({
+                "graph":graph(&n.blocks,&n.relations),
+                "next_cursor":n.next_cursor.map(|key|scope.encode(i64::from(key)))
+            })
+        }))
+}
+
 pub(super) async fn call(core: &Core, name: &str, args: Value) -> Result<ToolOutput> {
     match name {
         "open_entities" | "expand_entities" => {
             let direction: Direction =
                 super::parse(args.get("direction").cloned().unwrap_or(json!("both")))?;
+            let contents: Vec<String> =
+                super::parse(args.get("contents").cloned().unwrap_or(json!([])))?;
+            let entities = args["entities"].as_array().ok_or("Invalid entities")?;
+            let cursors = args["cursors"].as_object();
+            if let Some(tokens) = cursors
+                && tokens.keys().any(|key| {
+                    !matches!(entity(key), Some(("block", _))) || !entities.iter().any(|e| e == key)
+                })
+            {
+                return Err("Only requested Blocks accept neighborhood cursors".into());
+            }
             let mut results = Vec::new();
-            for raw in args["entities"].as_array().ok_or("Invalid entities")? {
+            for raw in entities {
                 let correlation = json!({"entity":raw});
                 let Some((kind, id)) = raw.as_str().and_then(entity) else {
                     results.push(error(
@@ -99,16 +136,11 @@ pub(super) async fn call(core: &Core, name: &str, args: Value) -> Result<ToolOut
                 let result: inkcre_core::Result<Option<Value>> = async {
                     if name == "expand_entities" {
                         if kind == "block" {
-                            Ok(core
-                                .block_neighborhood(
-                                    id,
-                                    direction,
-                                    &[],
-                                    args["context_limit"].as_i64().unwrap_or(20),
-                                    None,
-                                )
-                                .await?
-                                .map(|n| json!({"graph":graph(&n.blocks,&n.relations)})))
+                            let token = cursors
+                                .and_then(|c| c.get(raw.as_str()?))
+                                .and_then(Value::as_str);
+                            let limit = args["context_limit"].as_i64().unwrap_or(20);
+                            block_page(core, id, direction, &contents, limit, token).await
                         } else {
                             Ok(core
                                 .relation_neighborhood(id)
@@ -134,6 +166,11 @@ pub(super) async fn call(core: &Core, name: &str, args: Value) -> Result<ToolOut
                         value
                     }
                     Ok(None) => error(correlation, "not_found", "Entity does not exist"),
+                    Err(inkcre_core::Error::InvalidInput(_)) => error(
+                        correlation,
+                        "invalid_arguments",
+                        "Invalid neighborhood arguments",
+                    ),
                     Err(_) => error(correlation, "failed", "Entity could not be read"),
                 });
             }
@@ -336,9 +373,10 @@ pub(super) async fn call(core: &Core, name: &str, args: Value) -> Result<ToolOut
                         direction: super::parse(
                             args.get("direction").cloned().unwrap_or(json!("both")),
                         )?,
-                        contents: vec![],
+                        contents: super::parse(args.get("contents").cloned().unwrap_or(json!([])))?,
                         max_hops,
-                        max_explored_blocks: 1000,
+                        max_explored_blocks: args["max_explored_blocks"].as_u64().unwrap_or(1000)
+                            as u32,
                     },
                 )
                 .await
