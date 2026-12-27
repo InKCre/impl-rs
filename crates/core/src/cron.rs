@@ -162,16 +162,10 @@ impl Core {
     }
 
     pub async fn crons(&self, limit: i64, cursor: Option<i64>) -> Result<Page<Cron, i64>> {
-        crate::graph::page_limit(limit)?;
-        let mut items:Vec<Cron>=sqlx::query_as(&format!("SELECT {COLUMNS} FROM inkcre.crons WHERE ($1::bigint IS NULL OR id>$1) ORDER BY id LIMIT $2"))
+        crate::models::page_limit(limit)?;
+        let items:Vec<Cron>=sqlx::query_as(&format!("SELECT {COLUMNS} FROM inkcre.crons WHERE ($1::bigint IS NULL OR id>$1) ORDER BY id LIMIT $2"))
             .bind(cursor).bind(limit+1).fetch_all(self.pool()).await?;
-        let next_cursor = if items.len() > limit as usize {
-            items.truncate(limit as usize);
-            items.last().map(|item| item.id)
-        } else {
-            None
-        };
-        Ok(Page { items, next_cursor })
+        Ok(Page::from_lookahead(items, limit, |item| item.id))
     }
 
     pub async fn cron_create(&self, input: CronInput) -> Result<Cron> {

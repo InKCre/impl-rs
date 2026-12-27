@@ -13,16 +13,10 @@ impl Core {
         limit: i64,
         cursor: Option<&str>,
     ) -> Result<Page<JobType, String>> {
-        crate::graph::page_limit(limit)?;
-        let mut items:Vec<JobType>=sqlx::query_as("SELECT id,description,parameters_schema,default_timeout_seconds FROM inkcre.job_types WHERE ($1::text IS NULL OR id>$1) ORDER BY id LIMIT $2")
+        crate::models::page_limit(limit)?;
+        let items:Vec<JobType>=sqlx::query_as("SELECT id,description,parameters_schema,default_timeout_seconds FROM inkcre.job_types WHERE ($1::text IS NULL OR id>$1) ORDER BY id LIMIT $2")
             .bind(cursor).bind(limit+1).fetch_all(self.pool()).await?;
-        let next_cursor = if items.len() > limit as usize {
-            items.truncate(limit as usize);
-            items.last().map(|x| x.id.clone())
-        } else {
-            None
-        };
-        Ok(Page { items, next_cursor })
+        Ok(Page::from_lookahead(items, limit, |x| x.id.clone()))
     }
     pub async fn job_type_upsert(&self, job_type: &JobType) -> Result<()> {
         if job_type.id.trim().is_empty()
@@ -91,7 +85,7 @@ impl Core {
         after: Option<i64>,
         limit: i64,
     ) -> Result<Vec<Job>> {
-        crate::graph::page_limit(limit)?;
+        crate::models::page_limit(limit)?;
         if types.is_empty() {
             return Ok(Vec::new());
         }
@@ -159,16 +153,10 @@ impl Core {
         type_: Option<&str>,
         status: Option<JobStatus>,
     ) -> Result<Page<Job, i64>> {
-        crate::graph::page_limit(limit)?;
-        let mut items:Vec<Job>=sqlx::query_as(&format!("SELECT {JOB_COLUMNS} FROM inkcre.jobs WHERE ($1::bigint IS NULL OR id<$1) AND ($2::text IS NULL OR type=$2) AND ($3::text IS NULL OR status::text=$3) ORDER BY id DESC LIMIT $4"))
+        crate::models::page_limit(limit)?;
+        let items:Vec<Job>=sqlx::query_as(&format!("SELECT {JOB_COLUMNS} FROM inkcre.jobs WHERE ($1::bigint IS NULL OR id<$1) AND ($2::text IS NULL OR type=$2) AND ($3::text IS NULL OR status::text=$3) ORDER BY id DESC LIMIT $4"))
             .bind(cursor).bind(type_).bind(status).bind(limit+1).fetch_all(self.pool()).await?;
-        let next_cursor = if items.len() > limit as usize {
-            items.truncate(limit as usize);
-            items.last().map(|x| x.id)
-        } else {
-            None
-        };
-        Ok(Page { items, next_cursor })
+        Ok(Page::from_lookahead(items, limit, |x| x.id))
     }
     pub async fn job_claim(&self, id: i64) -> Result<Option<Job>> {
         Ok(sqlx::query_as(&format!("UPDATE inkcre.jobs SET status='running' WHERE id=$1 AND status='pending' RETURNING {JOB_COLUMNS}"))

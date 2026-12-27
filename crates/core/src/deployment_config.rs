@@ -165,7 +165,7 @@ impl ConfigRegistry {
         cursor: Option<&str>,
     ) -> Result<Page<SchemaDescriptor, String>> {
         page_limit(limit)?;
-        let mut values: Vec<_> = self
+        let values: Vec<_> = self
             .registrations
             .values()
             .filter(|r| cursor.is_none_or(|cursor| r.descriptor.id.as_str() > cursor))
@@ -176,11 +176,7 @@ impl ConfigRegistry {
             })
             .take(limit.map_or(usize::MAX, |n| n as usize + 1))
             .collect();
-        let next_cursor = truncate(&mut values, limit, |d| d.id.clone());
-        Ok(Page {
-            items: values,
-            next_cursor,
-        })
+        Ok(Page::from_lookahead(values, limit, |d| d.id.clone()))
     }
     pub fn normalize(&self, id: &str, value: Value) -> Result<Value> {
         if !value.is_object() {
@@ -204,18 +200,6 @@ fn page_limit(limit: Option<i64>) -> Result<()> {
         Ok(())
     }
 }
-fn truncate<T>(
-    values: &mut Vec<T>,
-    limit: Option<i64>,
-    key: impl Fn(&T) -> String,
-) -> Option<String> {
-    if limit.is_some_and(|n| values.len() > n as usize) {
-        values.pop();
-        values.last().map(key)
-    } else {
-        None
-    }
-}
 const COLUMNS: &str = "key,schema AS schema_id,value,created_at,updated_at";
 impl Core {
     pub async fn config_get(&self, key: &str) -> Result<Option<ConfigRecord>> {
@@ -232,9 +216,8 @@ impl Core {
         cursor: Option<&str>,
     ) -> Result<Page<ConfigRecord, String>> {
         page_limit(limit)?;
-        let mut items:Vec<ConfigRecord>=sqlx::query_as(&format!("SELECT {COLUMNS} FROM inkcre.configs WHERE ($1::text IS NULL OR key>$1) ORDER BY key LIMIT $2")).bind(cursor).bind(limit.map(|n|n+1)).fetch_all(self.pool()).await?;
-        let next_cursor = truncate(&mut items, limit, |r| r.key.clone());
-        Ok(Page { items, next_cursor })
+        let items:Vec<ConfigRecord>=sqlx::query_as(&format!("SELECT {COLUMNS} FROM inkcre.configs WHERE ($1::text IS NULL OR key>$1) ORDER BY key LIMIT $2")).bind(cursor).bind(limit.map(|n|n+1)).fetch_all(self.pool()).await?;
+        Ok(Page::from_lookahead(items, limit, |r| r.key.clone()))
     }
     pub async fn config_replace(
         &self,

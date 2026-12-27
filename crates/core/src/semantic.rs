@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, Row};
 use std::{collections::BTreeSet, sync::Arc};
-pub const SEMANTIC_RETRIEVAL_CAPABILITY: &str = "core.semantic_retrieval.v1";
+pub const SEMANTIC_RETRIEVAL_CAPABILITY: &str = CAPABILITY;
 pub const CAPABILITY: &str = "core.semantic_retrieval.v1";
 #[derive(Clone, Serialize, Deserialize, FromRow)]
 pub struct Profile {
@@ -24,7 +24,7 @@ pub struct Profile {
 #[derive(schemars::JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
-    #[schemars(range(min = 1, max = 100))]
+    #[schemars(range(min = 1, max = crate::retrieval::MAX_PAGE_SIZE))]
     pub limit: i64,
     pub min_score: Option<f64>,
     pub filters: Option<BlockFilters>,
@@ -33,7 +33,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            limit: 20,
+            limit: crate::retrieval::default_page_size(),
             min_score: None,
             filters: None,
             entity_types: BTreeSet::from(["block".into(), "relation".into()]),
@@ -113,14 +113,8 @@ impl Core {
         if limit <= 0 || limit == i64::MAX {
             return Err(Error::InvalidInput("invalid profile page limit".into()));
         }
-        let mut items:Vec<Profile>=sqlx::query_as("SELECT id,name,ai_model,dimensions,created_at,updated_at FROM inkcre.embedding_profiles WHERE ($1::bigint IS NULL OR id>$1) ORDER BY id LIMIT $2").bind(cursor).bind(limit+1).fetch_all(self.pool()).await?;
-        let next_cursor = if items.len() > limit as usize {
-            items.pop();
-            items.last().map(|p| p.id)
-        } else {
-            None
-        };
-        Ok(Page { items, next_cursor })
+        let items:Vec<Profile>=sqlx::query_as("SELECT id,name,ai_model,dimensions,created_at,updated_at FROM inkcre.embedding_profiles WHERE ($1::bigint IS NULL OR id>$1) ORDER BY id LIMIT $2").bind(cursor).bind(limit+1).fetch_all(self.pool()).await?;
+        Ok(Page::from_lookahead(items, limit, |p| p.id))
     }
     async fn selected_profile(&self, id: Option<i64>) -> Result<Profile> {
         let id = match id {

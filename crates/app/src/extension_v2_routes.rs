@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     error::{ApiError, ApiJson, ApiPath, ApiQuery, ApiResult},
-    routes::{AppState, extension_error},
+    routes::{AppState, DirectoryPage, extension_error},
 };
 
 pub const CAPABILITY: &str = "core.extension.management.v2";
@@ -35,29 +35,12 @@ pub fn router() -> Router<AppState> {
         .route("/extension-management", post(|| async { StatusCode::GONE }))
 }
 
-#[derive(Deserialize)]
-struct Pagination {
-    limit: Option<usize>,
-    cursor: Option<String>,
-}
-
 async fn list(
     State(state): State<AppState>,
-    ApiQuery(page): ApiQuery<Pagination>,
+    ApiQuery(page): ApiQuery<DirectoryPage>,
 ) -> ApiResult<Json<Value>> {
-    if page.limit == Some(0) {
-        return Err(ApiError::invalid("limit must be positive"));
-    }
-    let mut extensions = state.core.extensions().await?;
-    if let Some(cursor) = page.cursor {
-        extensions.retain(|extension| extension.name > cursor);
-    }
-    let next_cursor = if let Some(limit) = page.limit.filter(|limit| extensions.len() > *limit) {
-        extensions.truncate(limit);
-        extensions.last().map(|extension| extension.name.clone())
-    } else {
-        None
-    };
+    let (extensions, next_cursor) =
+        page.entries(state.core.extensions().await?, |extension| &extension.name)?;
     Ok(Json(
         json!({"extensions":extensions,"next_cursor":next_cursor}),
     ))

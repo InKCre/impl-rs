@@ -114,6 +114,7 @@ pub(super) async fn call(core: &Core, name: &str, args: Value) -> Result<ToolOut
             let contents: Vec<String> =
                 super::parse(args.get("contents").cloned().unwrap_or(json!([])))?;
             let entities = args["entities"].as_array().ok_or("Invalid entities")?;
+            let limit = super::page_size(&args, "context_limit")?;
             let cursors = args["cursors"].as_object();
             if let Some(tokens) = cursors
                 && tokens.keys().any(|key| {
@@ -139,7 +140,6 @@ pub(super) async fn call(core: &Core, name: &str, args: Value) -> Result<ToolOut
                             let token = cursors
                                 .and_then(|c| c.get(raw.as_str()?))
                                 .and_then(Value::as_str);
-                            let limit = args["context_limit"].as_i64().unwrap_or(20);
                             block_page(core, id, direction, &contents, limit, token).await
                         } else {
                             Ok(core

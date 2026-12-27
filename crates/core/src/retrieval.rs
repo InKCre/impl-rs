@@ -7,6 +7,15 @@ use serde_json::{Value, json};
 
 pub const MAX_PAGE_SIZE: i64 = 100;
 
+pub const fn default_page_size() -> i64 {
+    20
+}
+
+/// The Agent and MCP expose the same per-call search budget.
+pub fn page_size_schema() -> Value {
+    json!({"type":"integer","minimum":1,"maximum":MAX_PAGE_SIZE,"default":default_page_size()})
+}
+
 pub(crate) fn validate_query(
     query: &str,
     limit: i64,
@@ -33,6 +42,16 @@ pub enum Mode {
     Semantic,
     #[default]
     Hybrid,
+}
+
+impl Mode {
+    pub fn includes_lexical(self) -> bool {
+        matches!(self, Self::Lexical | Self::Hybrid)
+    }
+
+    pub fn includes_semantic(self) -> bool {
+        matches!(self, Self::Semantic | Self::Hybrid)
+    }
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize)]
@@ -88,7 +107,7 @@ impl Core {
     ) -> Branches {
         let (lexical, semantic) = tokio::join!(
             async {
-                if matches!(mode, Mode::Lexical | Mode::Hybrid) {
+                if mode.includes_lexical() {
                     Some(
                         self.lexical_retrieve(lexical::LexicalRequest {
                             query: query.into(),
@@ -103,7 +122,7 @@ impl Core {
                 }
             },
             async {
-                if matches!(mode, Mode::Semantic | Mode::Hybrid) {
+                if mode.includes_semantic() {
                     Some(
                         self.semantic_retrieve(semantic::Request {
                             query: query.into(),
@@ -249,7 +268,7 @@ impl Core {
             .as_ref()
             .and_then(|f| f.storage.as_ref())
             .map(|p| p.eq);
-        let pattern = (!matches!(mode, Mode::Semantic)).then(|| {
+        let pattern = mode.includes_lexical().then(|| {
             format!(
                 "%{}%",
                 query

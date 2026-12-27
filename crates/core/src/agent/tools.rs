@@ -2,7 +2,7 @@ use super::{READ_BATCH_LIMIT, Runtime, Tool, ToolFailure};
 use crate::{
     Core,
     ai::FunctionTool,
-    retrieval::{MAX_PAGE_SIZE, Mode},
+    retrieval::{self, Mode},
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -45,12 +45,9 @@ struct Retrieve {
     query: String,
     #[serde(default)]
     mode: Mode,
-    #[serde(default = "twenty")]
+    #[serde(default = "retrieval::default_page_size")]
     limit: i64,
     cursor: Option<String>,
-}
-fn twenty() -> i64 {
-    20
 }
 fn one() -> i64 {
     1
@@ -83,7 +80,7 @@ impl Tool for ReadTool {
                         "query":{"type":"string"},
                         "mode":{"enum":["lexical","semantic","hybrid"],"default":"hybrid"},
                         "cursor":{"type":"string"},
-                        "limit":{"type":"integer","minimum":1,"maximum":MAX_PAGE_SIZE,"default":twenty()}
+                        "limit":retrieval::page_size_schema()
                     }
                 }),
             )
@@ -114,10 +111,8 @@ impl Tool for ReadTool {
     async fn invoke(&self, input: Value) -> std::result::Result<Value, ToolFailure> {
         if self.retrieve {
             let input: Retrieve = serde_json::from_value(input).map_err(|_| invalid())?;
-            if input.query.trim().is_empty()
-                || !(1..=MAX_PAGE_SIZE).contains(&input.limit)
-                || (input.cursor.is_some() && matches!(input.mode, Mode::Hybrid))
-            {
+            retrieval::validate_query(&input.query, input.limit, None).map_err(|_| invalid())?;
+            if input.cursor.is_some() && matches!(input.mode, Mode::Hybrid) {
                 return Err(invalid());
             }
             let branches = self

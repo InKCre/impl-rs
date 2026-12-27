@@ -42,7 +42,7 @@ pub(super) async fn query(core: &Core, query: Query) -> Result<Page> {
         Some(Position::Postgresql { timestamp, id }) => (Some(timestamp), Some(id)),
         _ => return Err(Error::Invalid),
     };
-    let mut rows: Vec<Row> = sqlx::query_as(r#"
+    let rows: Vec<Row> = sqlx::query_as(r#"
         SELECT id,timestamp,severity_number,severity_text,body,trace_id,span_id,attributes
           FROM inkcre.logs WHERE timestamp >= $1 AND timestamp < $2
            AND ($3::text IS NULL OR COALESCE(attributes->>'inkcre.record.kind','log')=$3)
@@ -68,16 +68,12 @@ pub(super) async fn query(core: &Core, query: Query) -> Result<Page> {
         .bind(query.limit+1)
         .fetch_all(core.pool())
         .await.map_err(|_|Error::Unavailable)?;
-    let truncated = rows.len() as i64 > query.limit;
-    rows.truncate(query.limit as usize);
-    let next_cursor = rows
-        .last()
-        .filter(|_| truncated)
-        .map(|row| Position::Postgresql {
-            timestamp: row.timestamp,
-            id: row.id,
-        });
-    let records = rows
+    let page = crate::Page::from_lookahead(rows, query.limit, |row| Position::Postgresql {
+        timestamp: row.timestamp,
+        id: row.id,
+    });
+    let records = page
+        .items
         .into_iter()
         .map(|row| {
             let mut attrs = row.attributes.as_object().cloned().unwrap_or_default();
@@ -109,8 +105,8 @@ pub(super) async fn query(core: &Core, query: Query) -> Result<Page> {
         .collect();
     Ok(Page {
         records,
-        truncated,
-        next_cursor,
+        truncated: page.next_cursor.is_some(),
+        next_cursor: page.next_cursor,
         since: query.since,
         until: query.until,
         backend: "postgresql".into(),

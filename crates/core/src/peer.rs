@@ -38,16 +38,10 @@ impl Core {
         .await?)
     }
     pub async fn peer_list(&self, limit: i64, cursor: Option<Uuid>) -> Result<Page<Peer, Uuid>> {
-        crate::graph::page_limit(limit)?;
-        let mut items:Vec<Peer>=sqlx::query_as(&format!("SELECT {PEER_COLUMNS} FROM inkcre.peers WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT $2"))
+        crate::models::page_limit(limit)?;
+        let items:Vec<Peer>=sqlx::query_as(&format!("SELECT {PEER_COLUMNS} FROM inkcre.peers WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT $2"))
             .bind(cursor).bind(limit+1).fetch_all(self.pool()).await?;
-        let next_cursor = if items.len() > limit as usize {
-            items.truncate(limit as usize);
-            items.last().map(|x| x.id)
-        } else {
-            None
-        };
-        Ok(Page { items, next_cursor })
+        Ok(Page::from_lookahead(items, limit, |x| x.id))
     }
     pub async fn peer_publish_capabilities(
         &self,

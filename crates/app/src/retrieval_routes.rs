@@ -38,16 +38,19 @@ struct Routing {
     route_to_peer: Option<Uuid>,
 }
 
+impl Routing {
+    fn remote(self, state: &AppState) -> Option<Uuid> {
+        self.route_to_peer.filter(|target| *target != state.peer_id)
+    }
+}
+
 async fn retrieve_lexical(
     State(state): State<AppState>,
     ApiQuery(routing): ApiQuery<Routing>,
     ApiJson(request): ApiJson<LexicalRequest>,
 ) -> ApiResult<Json<LexicalResult>> {
     request.validate()?;
-    let result = match routing
-        .route_to_peer
-        .filter(|target| *target != state.peer_id)
-    {
+    let result = match routing.remote(&state) {
         None => state.core.lexical_retrieve(request).await?,
         Some(target) => delegate(&state, lexical::CAPABILITY, request, target).await?,
     };
@@ -61,10 +64,7 @@ async fn retrieve_semantic(
 ) -> ApiResult<Json<semantic::Retrieval>> {
     request.validate()?;
     let profile = request.profile;
-    let mut result: semantic::Retrieval = match routing
-        .route_to_peer
-        .filter(|target| *target != state.peer_id)
-    {
+    let mut result: semantic::Retrieval = match routing.remote(&state) {
         None => state
             .core
             .semantic_retrieve(request)
@@ -127,6 +127,11 @@ async fn delegate<T: DeserializeOwned>(
         )
         .await
         .map_err(delegate_error)?;
+    // Only the executing Peer can validate its opaque cursor. Keep its
+    // rejection actionable without disclosing the Peer's diagnostics.
+    if response["status"] == 422 {
+        return Err(ApiError::invalid("retrieval Peer rejected the request"));
+    }
     let body = response
         .get("body")
         .filter(|_| response["status"] == 200)
