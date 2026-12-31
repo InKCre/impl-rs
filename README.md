@@ -1,13 +1,21 @@
-# InKCre Rust
+# ![InKCre Rust](.github/banner.svg)
 
-Embed the [Rust Core SDK](crates/core) in your app or run the [HTTP server](crates/app) as a single binary against an existing PostgreSQL knowledge base. The Rust implementation also includes a [command-line client](crates/cli).
-The server can collect RSS feeds and GitHub stars for other [InKCre apps and AI agents](https://github.com/InKCre) to use.
+**English** · [简体中文](README.zh-CN.md)　 [![GitHub Actions](https://github.com/InKCre/impl-rs/actions/workflows/checks.yml/badge.svg)](https://github.com/InKCre/impl-rs/actions/workflows/checks.yml)
 
-## 选择接入方式
+**Use [InKCre](https://github.com/InKCre) from Rust.** Build an app that reads an existing knowledge base or run a standalone HTTP server to collect RSS feeds and GitHub stars.
 
-- **在自己的程序里使用已有资料。** 嵌入 [Rust Core SDK](crates/core)，连接已获准使用的共享信息库。扩展示例见 [note-extension](examples/note-extension)。
-- **独立运行采集服务。** 用 [HTTP 服务](crates/app)运行 [RSS](extensions/rss)、[GitHub](extensions/github) 等扩展。其他应用连接同一个信息库，就能利用已收入的资料。命令行客户端见 [HTTP CLI](crates/cli)。
+[Core SDK](crates/core) · [Server](crates/app) · [Command-line client](crates/cli) · [Contribute](CONTRIBUTING.md)
 
-数据库迁移由 [Python 实现](https://github.com/InKCre/impl-py)维护。接入已有部署前，先[核对兼容版本和任务接管范围](docs/40-deployment/runtime.md#接入共享信息库)。
+## Choose how to connect
 
-[开发与贡献](CONTRIBUTING.md) · [运行与恢复](docs/40-deployment/runtime.md) · [文档索引](docs/index.md)
+**Writing an app?** Start with the [Core SDK](crates/core) and a PostgreSQL deployment you have permission to use. The [note extension](examples/note-extension) shows how to add a feature.
+
+**Running a service?** The [HTTP server](crates/app) runs as a single binary. Explore the [RSS](extensions/rss) and [GitHub](extensions/github) extensions. Other apps on the same deployment can use what they collect.
+
+Before connecting, [check compatibility and task ownership](docs/40-deployment/runtime.md#接入共享信息库). The [Python implementation](https://github.com/InKCre/impl-py) owns database migrations.
+
+## Contribute
+
+In a Git checkout, run `bash scripts/prepare.sh` to fetch the pinned SDK. Follow the [toolchain guide](CONTRIBUTING.md) and run `bash scripts/check.sh`. Acceptance against a real database is a separate step.
+
+[Operations and recovery](docs/40-deployment/runtime.md) · [Documentation index](docs/index.md)
