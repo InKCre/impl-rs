@@ -1,7 +1,13 @@
 # InKCre Rust
 
-面向共享信息库的 Rust Peer、可嵌入的 Rust SDK、HTTP CLI 和第一方扩展。
+Embed the InKCre SDK in a Rust application or run a single-binary HTTP service against an existing PostgreSQL knowledge base.
+The service can collect RSS feeds and GitHub stars for other [InKCre apps and AI agents](https://github.com/InKCre) to use.
 
-- 构建或修改实现，见[开发与贡献](CONTRIBUTING.md)。
-- 配置 Peer、交付扩展或恢复任务，见[运行与恢复](docs/40-deployment/runtime.md)。
-- 理解产品、共享契约或 Rust 的实现边界，见[文档索引](docs/index.md)。
+## 选择接入方式
+
+- **在自己的程序里使用已有资料。** 嵌入 [Rust Core SDK](crates/core)，连接已获准使用的共享信息库。扩展示例见 [note-extension](examples/note-extension)。
+- **独立运行采集服务。** 用 [HTTP 服务](crates/app)运行 [RSS](extensions/rss)、[GitHub](extensions/github) 等扩展。其他应用连接同一个信息库，就能利用已收入的资料。命令行客户端见 [HTTP CLI](crates/cli)。
+
+数据库迁移由 [Python 实现](https://github.com/InKCre/impl-py)维护。接入已有部署前，先[核对兼容版本和任务接管范围](docs/40-deployment/runtime.md#接入共享信息库)。
+
+[开发与贡献](CONTRIBUTING.md) · [运行与恢复](docs/40-deployment/runtime.md) · [文档索引](docs/index.md)
