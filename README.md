@@ -1,21 +1,18 @@
-# ![InKCre Rust](.github/banner.svg)
+# InKCre in Rust
 
-**English** · [简体中文](README.zh-CN.md)　 [![GitHub Actions](https://github.com/InKCre/impl-rs/actions/workflows/checks.yml/badge.svg)](https://github.com/InKCre/impl-rs/actions/workflows/checks.yml)
+**English** · [简体中文](README.zh-CN.md)
 
-**Use [InKCre](https://github.com/InKCre) from Rust.** Build an app that reads an existing knowledge base or run a standalone HTTP server to collect RSS feeds and GitHub stars.
+**A Rust server, library and command line for InKCre.**
 
-[Core SDK](crates/core) · [Server](crates/app) · [Command-line client](crates/cli) · [Contribute](CONTRIBUTING.md)
+[InKCre](https://github.com/InKCre) is a self-hosted library that lets you and your AI assistants search saved articles, email, bookmarks and notes together. This repository is for people who want to work with that library from Rust. It uses the same PostgreSQL database as the Python server.
 
-## Choose how to connect
+**Just want to use InKCre?** Start with the [Python server](https://github.com/InKCre/impl-py). It is easier to install and supports more sources. This repository has no ready-made downloads.
 
-**Writing an app?** Start with the [Core SDK](crates/core) and a PostgreSQL deployment you have permission to use. The [note extension](examples/note-extension) shows how to add a feature.
+| Folder | What it contains |
+| --- | --- |
+| [`crates/core`](crates/core) | A library to embed in your own Rust program |
+| [`crates/app`](crates/app) | The HTTP and MCP server |
+| [`crates/cli`](crates/cli) | The command line client |
+| [`extensions`](extensions) | Extensions written in Rust |
 
-**Running a service?** The [HTTP server](crates/app) runs as a single binary. Explore the [RSS](extensions/rss) and [GitHub](extensions/github) extensions. Other apps on the same deployment can use what they collect.
-
-Before connecting, [check compatibility and task ownership](docs/40-deployment/runtime.md#接入共享信息库). The [Python implementation](https://github.com/InKCre/impl-py) owns database migrations.
-
-## Contribute
-
-In a Git checkout, run `bash scripts/prepare.sh` to fetch the pinned SDK. Follow the [toolchain guide](CONTRIBUTING.md) and run `bash scripts/check.sh`. Acceptance against a real database is a separate step.
-
-[Operations and recovery](docs/40-deployment/runtime.md) · [Documentation index](docs/index.md)
+[Running it](docs/40-deployment/runtime.md) · [Documentation](docs/index.md) · [Contributing](CONTRIBUTING.md)
