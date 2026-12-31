@@ -1,7 +1,7 @@
 # InKCre Rust
 
-Embed the InKCre SDK in a Rust application or run a single-binary HTTP service against an existing PostgreSQL knowledge base.
-The service can collect RSS feeds and GitHub stars for other [InKCre apps and AI agents](https://github.com/InKCre) to use.
+Embed the [Rust Core SDK](crates/core) in your app or run the [HTTP server](crates/app) as a single binary against an existing PostgreSQL knowledge base. The Rust implementation also includes a [command-line client](crates/cli).
+The server can collect RSS feeds and GitHub stars for other [InKCre apps and AI agents](https://github.com/InKCre) to use.
 
 ## 选择接入方式
 

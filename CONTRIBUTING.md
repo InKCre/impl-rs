@@ -8,6 +8,6 @@
 
 ## 运行验收
 
-当前阶段以编译、静态检查和显式端到端验收交付，暂不扩展自动化测试规模。静态检查完成后，按变更范围显式运行 `python3 scripts/acceptance.py`（Peer 与可选示例扩展）、`python3 scripts/accept_lexical.py`（词法维护）或 `python3 scripts/accept_runtime.py`（RSS 扩展运行链路）。用 `--help` 查看所需二进制和私密配置参数。交付候选包可在 GitHub Actions 手动运行 `impl-rs checks` 检查 Linux 打包。真实消费者、第三方与独占开发库的选择见[运行与恢复](docs/40-deployment/runtime.md#开发与验收)。
+当前阶段以编译、静态检查和显式端到端验收交付，暂不扩展自动化测试规模。静态检查完成后，按变更范围显式运行 `python3 scripts/acceptance.py`（HTTP 服务与可选示例扩展）、`python3 scripts/accept_lexical.py`（词法维护）或 `python3 scripts/accept_runtime.py`（RSS 扩展运行链路）。用 `--help` 查看所需二进制和私密配置参数。交付候选包可在 GitHub Actions 手动运行 `impl-rs checks` 检查 Linux 打包。真实消费者、第三方与独占开发库的选择见[运行与恢复](docs/40-deployment/runtime.md#开发与验收)。
 
 [组织治理](https://github.com/InKCre/.github/blob/main/GOVERNANCE.md) · [验证政策](https://github.com/InKCre/.github/blob/main/TESTING.md)
